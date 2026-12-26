@@ -38,11 +38,13 @@ flowchart LR
 
 | Metric | Baseline (`BASE4K`) | Calibrated (`MF_C1T38_M3` / `probe-mq`) | Notes |
 |---|---:|---:|---|
-| **Real-App Cycle MAPE** | `16.67%` | **`9.45%–9.75%`** | Kernel MAPE **`8.00%`** (`26` apps, `467` krn) |
-| **All-9-Stage Kernel MAPE** | `17.26%` | **`8.96%`** | `539` kernels, `R = 0.9982` |
-| **Unseen `polybench-2DConvolution`** | `30.11%` | **`8.09%`** | 3.7× reduction |
-| **`l2_wr_acc` (10-target mean \|err\|)** | `21.55%` *(M3)* | **`5.89%`** | `MQ=64`, `mode=4`, `c=48`; `l1_lat` `-0.10%`, `100%` exact `comb==acks` |
-| **`dram_wr` (`n_wr_bk`, `56` krn)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `67.46%`, `R = 0.9809`** | `l2_clean_cycles=1`, `threshold=38` |
+| **27-App Cycle MAPE** | `16.67%` | **`8.72%`** | `FV_MQ64_C48_R205` (incl. warm `PitchLPS` & unseen `poly2D`) |
+| **Real-App Kernel MAPE (`468` krn)** | `17.26%` | **`7.98%`–`8.45%`** | `7.98%` (`l1=39, l2r=187`) / `8.45%` (`44/205`) |
+| **All-10-Stage Kernel MAPE (`540` krn)** | `17.26%` | **`8.95%`–`9.36%`** | `R = 0.9982–0.9983` |
+| **`l2_wr_acc` MAPE (`537` krn)** | `16.18%` *(M3)* | **`3.05%`** | **`5.3×` collapse!** (`agg -0.50%`, `R = 0.9998`, `132/132` `comb==acks`) |
+| **Unseen `polybench-2DConvolution`** | `30.11%` | **`8.09%`–`9.17%`** | `3.3×–3.7×` reduction |
+| **`l2_rd_miss` (incl. `PitchLPS`)** | `14.3×` *(cold)* | **`-0.01%` agg / `5.88%` MAPE** | `R = 1.0000` (`PitchLPS`: `+1.94%` on `39/187`) |
+| **`dram_wr` (`n_wr_bk`, `56` krn)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `68.04%`, `R = 0.9809`** | `l2_clean_cycles=1`, `threshold=38` |
 | **Exact Non-Cycle Counters** | exact | **`0.00%` `shmem_bk`, `0.02%` `warp_inst`, `0.01%` `l1_gst_acc`** | `R = 1.0000` |
 
 ## Applying Patches & Running the Harness
