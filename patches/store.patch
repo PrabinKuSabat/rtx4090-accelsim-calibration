@@ -1,0 +1,135 @@
+diff --git a/src/abstract_hardware_model.h b/src/abstract_hardware_model.h
+index 7dd2005..c4f4fab 100644
+--- a/src/abstract_hardware_model.h
++++ b/src/abstract_hardware_model.h
+@@ -1440,6 +1440,8 @@ class inst_t {
+   unsigned data_size;  // what is the size of the word being operated on?
+   memory_space_t space;
+   cache_operator_type cache_op;
++  // Optional trace metadata for L1 store lookup diagnostics only.
++  bool is_sys_scope_load = false;
+ 
+  protected:
+   bool m_decoded;
+diff --git a/src/gpgpu-sim/gpu-cache.cc b/src/gpgpu-sim/gpu-cache.cc
+index df4308a..d7a92e7 100644
+--- a/src/gpgpu-sim/gpu-cache.cc
++++ b/src/gpgpu-sim/gpu-cache.cc
+@@ -2014,6 +2014,33 @@ enum cache_request_status data_cache::access(new_addr_type addr, mem_fetch *mf,
+       m_tag_array->probe(block_addr, cache_index, mf, mf->is_write(), true);
+   enum cache_request_status access_status =
+       process_tag_probe(wr, probe_status, addr, cache_index, mf, time, events);
++
++  // Compare stores against line presence, while keeping sector validity for
++  // reads and the original cache statistics. A single coalesced instruction
++  // can visit a new line in several sectors. Attribute its later sectors to
++  // the same cold lookup, even if earlier sectors installed the tag.
++  if (m_wrbk_type == L1_WRBK_ACC && m_gpu &&
++      m_gpu->get_config().report_l1_store_tags() &&
++      access_status != RESERVATION_FAIL && cache_index != (unsigned)-1) {
++    if (m_store_lookups.size() <= cache_index)
++      m_store_lookups.resize(cache_index + 1);
++    auto &slot = m_store_lookups[cache_index];
++    const bool has_inst = mf->get_pc() != (address_type)-1;
++    const bool sys_load = has_inst && !wr && mf->get_inst().is_sys_scope_load;
++    if (probe_status == MISS) {
++      slot.owner = 0;
++      slot.sys_load_only = sys_load;
++    }
++    // A system-scope load by itself did not warm a later store in the
++    // mixed-scope Ada probe. Do not clear an existing ordinary tag.
++    if (wr && has_inst && mf->get_access_type() == GLOBAL_ACC_W) {
++      const unsigned uid = mf->get_inst().get_uid();
++      const bool new_tag = probe_status == MISS || slot.sys_load_only;
++      if (new_tag) slot.owner = uid;
++      m_gpu->record_l1_store_tag(new_tag || (uid && slot.owner == uid));
++    }
++    if (!sys_load) slot.sys_load_only = false;
++  }
+   m_stats.inc_stats(mf->get_access_type(),
+                     m_stats.select_stats_status(probe_status, access_status),
+                     mf->get_streamID());
+diff --git a/src/gpgpu-sim/gpu-cache.h b/src/gpgpu-sim/gpu-cache.h
+index c508d67..fe8f877 100644
+--- a/src/gpgpu-sim/gpu-cache.h
++++ b/src/gpgpu-sim/gpu-cache.h
+@@ -1612,6 +1612,14 @@ class data_cache : public baseline_cache {
+       m_wrbk_type;  // Specifies type of writeback request (e.g., L1 or L2)
+   class gpgpu_sim *m_gpu;
+ 
++  // Indexed by physical cache slot, populated only when tag reporting is on.
++  // Dynamic warp-instruction UIDs start at one.
++  struct store_lookup_state {
++    unsigned owner = 0;
++    bool sys_load_only = false;
++  };
++  std::vector<store_lookup_state> m_store_lookups;
++
+   //! A general function that takes the result of a tag_array probe
+   //  and performs the correspding functions based on the cache configuration
+   //  The access fucntion calls this function
+diff --git a/src/gpgpu-sim/gpu-sim.cc b/src/gpgpu-sim/gpu-sim.cc
+index 07c0999..0115f42 100644
+--- a/src/gpgpu-sim/gpu-sim.cc
++++ b/src/gpgpu-sim/gpu-sim.cc
+@@ -748,6 +748,10 @@ void gpgpu_sim_config::reg_options(option_parser_t opp) {
+   option_parser_register(opp, "-gpgpu_compute_capability_minor", OPT_UINT32,
+                          &gpgpu_compute_capability_minor,
+                          "Minor compute capability version number", "0");
++  option_parser_register(opp, "-gpgpu_report_l1_store_tags", OPT_BOOL,
++                         &m_report_l1_store_tags,
++                         "Report global store sector counts by L1 line tag lookup",
++                         "0");
+   option_parser_register(opp, "-gpgpu_flush_l1_cache", OPT_BOOL,
+                          &gpgpu_flush_l1_cache,
+                          "Flush L1 cache at the end of each kernel call", "0");
+@@ -1714,6 +1718,11 @@ void gpgpu_sim::gpu_print_stat(unsigned long long streamID) {
+   printf("gpu_sim_insn = %lld\n", gpu_sim_insn);
+   printf("gpu_ipc = %12.4f\n", (float)gpu_sim_insn / gpu_sim_cycle);
+   printf("gpu_tot_sim_cycle = %lld\n", gpu_tot_sim_cycle + gpu_sim_cycle);
++  if (m_config.report_l1_store_tags()) {
++    printf("l1_global_store_tag_misses = %llu\n", m_l1_store_tag_misses);
++    printf("l1_global_store_tag_hits = %llu\n",
++           m_l1_store_tag_sectors - m_l1_store_tag_misses);
++  }
+   printf("gpu_tot_sim_insn = %lld\n", gpu_tot_sim_insn + gpu_sim_insn);
+   printf("gpu_tot_ipc = %12.4f\n", (float)(gpu_tot_sim_insn + gpu_sim_insn) /
+                                        (gpu_tot_sim_cycle + gpu_sim_cycle));
+diff --git a/src/gpgpu-sim/gpu-sim.h b/src/gpgpu-sim/gpu-sim.h
+index 5dc595d..dc82ea9 100644
+--- a/src/gpgpu-sim/gpu-sim.h
++++ b/src/gpgpu-sim/gpu-sim.h
+@@ -493,6 +493,7 @@ class gpgpu_sim_config : public power_config,
+     return runtime_pending_launch_count_limit;
+   }
+ 
++  bool report_l1_store_tags() const { return m_report_l1_store_tags; }
+   bool flush_l1() const { return gpgpu_flush_l1_cache; }
+ 
+  private:
+@@ -519,6 +520,7 @@ class gpgpu_sim_config : public power_config,
+   unsigned gpu_max_cta_opt;
+   unsigned gpu_max_completed_cta_opt;
+   char *gpgpu_runtime_stat;
++  bool m_report_l1_store_tags = false;
+   bool gpgpu_flush_l1_cache;
+   bool gpgpu_flush_l2_cache;
+   bool gpu_deadlock_detect;
+@@ -700,6 +702,17 @@ class gpgpu_sim : public gpgpu_t {
+    */
+   bool is_SST_mode() { return m_config.is_SST_mode(); }
+ 
++  // Supplementary lookup counters only. Do not modify the cache access outcome.
++  void record_l1_store_tag(bool miss) {
++    ++m_l1_store_tag_sectors;
++    if (miss) ++m_l1_store_tag_misses;
++  }
++
++ private:
++  unsigned long long m_l1_store_tag_sectors = 0;
++  unsigned long long m_l1_store_tag_misses = 0;
++
++ public:
+   inline unsigned long long global_cycle() const {
+     return gpu_sim_cycle + gpu_tot_sim_cycle;
+   }

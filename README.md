@@ -1,0 +1,68 @@
+# RTX 4090 (SM 8.9) Accel-Sim Calibration
+
+![GPU](https://img.shields.io/badge/GPU-RTX%204090%20(SM%208.9)-76B900?style=flat-square&logo=nvidia)
+![Simulator](https://img.shields.io/badge/Simulator-Accel--Sim%20%2F%20GPGPU--Sim-blue?style=flat-square)
+![CUDA](https://img.shields.io/badge/CUDA-12.4%20%2F%20NCU-informational?style=flat-square)
+![Built with](https://img.shields.io/badge/Built%20with-Google%20Antigravity-4285F4?style=flat-square)
+
+Source patches, **`SM89_RTX4090`** simulator configs, automated CPU-only benchmarking harness (`auto-bench`), hardware validation tools, and raw correlation CSVs for calibrating **Accel-Sim / GPGPU-Sim** to match a real **NVIDIA GeForce RTX 4090 (Ada Lovelace, SM 8.9)** against **Nsight Compute (NCU)** counters.
+
+> **Built with Google Antigravity:** Automated sweep orchestration, source-level C++ auditing, counter-mapping verification, and repository curation were performed collaboratively with **Google Antigravity**.
+
+---
+
+## Repository Structure
+
+| Directory | Contents |
+|---|---|
+| [`configs/SM89_RTX4090/`](configs/SM89_RTX4090/) | `gpgpusim.config`, `trace.config`, `README.md`, memset checker, and CUDA boundary tests (`copy_boundary.cu`, `check_boundary.py`) |
+| [`patches/`](patches/) | Minimal C++ diffs for `accel-sim-framework` and `gpgpu-sim`:<br>• `accelsim_trace_f2fd.patch` — SM89 FP64 convert issue rate (`-trace_sm89_fp64_convert 1`)<br>• `gpgpusim_sc_modes.patch` — Opt-in L1D write-combining modes `0..5` (`-gpgpu_l1_store_combine_mode`, default `0` = strict original)<br>• `rtx4090-complete.patch`, `store.patch`, `sector.patch`, `signed-width.patch`, `main-staged.patch`<br>• `optional/` — `sys-load.patch`, `tag-stats.yml`, `maps.py`, `define-store-tags.yml` |
+| [`auto-bench/`](auto-bench/) | Resource-aware, CPU-only simulation harness (`autobench.py`, 90% dynamic core scaling, RAM/disk guards), 16-metric scorecard (`score_memfix.py`), counter auditor (`audit_counters.py`), patch helper (`patch_sc.py`), and fast micro-probes (`probe_m4.py`, `probe_wc.py`, `probe_mq.py`) |
+| [`validation/`](validation/) | Standalone verification scripts (`verify.py`, `rtx4090.yml`, `rtx4090_mappings.py`, `scope.py`) |
+| [`results/`](results/) | Raw comparison CSVs across 16 metrics (cycles, warp insts, shared bank conflicts, L1/L2/DRAM, occupancy, Pearson `R`) |
+
+---
+
+## Calibration Flow
+
+```mermaid
+flowchart LR
+    A["Traces + NCU Counters"] --> B["Exact Counter Audit (validation/ + score_memfix.py)"]
+    B --> C["Compute & Scheduler (F2FD + oldest)"]
+    C --> D["L1D BW & Write-Coalescing (l1_banks=2, MQ64, mode=4)"]
+    D --> E["L2 Cleaning vs DRAM Wr (C1_T38)"]
+    E --> F["Unseen Holdout Validation (16 Metrics + R)"]
+```
+
+## Current Verified Progress (Raw CSVs in [`results/`](results/))
+
+| Metric | Baseline (`BASE4K`) | Calibrated (`MF_C1T38_M3` / `probe-mq`) | Notes |
+|---|---:|---:|---|
+| **Real-App Cycle MAPE** | `16.67%` | **`9.45%–9.75%`** | Kernel MAPE **`8.00%`** (`26` apps, `467` krn) |
+| **All-9-Stage Kernel MAPE** | `17.26%` | **`8.96%`** | `539` kernels, `R = 0.9982` |
+| **Unseen `polybench-2DConvolution`** | `30.11%` | **`8.09%`** | 3.7× reduction |
+| **`l2_wr_acc` (10-target mean \|err\|)** | `21.55%` *(M3)* | **`5.89%`** | `MQ=64`, `mode=4`, `c=48`; `l1_lat` `-0.10%`, `100%` exact `comb==acks` |
+| **`dram_wr` (`n_wr_bk`, `56` krn)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `67.46%`, `R = 0.9809`** | `l2_clean_cycles=1`, `threshold=38` |
+| **Exact Non-Cycle Counters** | exact | **`0.00%` `shmem_bk`, `0.02%` `warp_inst`, `0.01%` `l1_gst_acc`** | `R = 1.0000` |
+
+## Applying Patches & Running the Harness
+
+```bash
+# 1. Apply optional SM89 FP64-convert patch to accel-sim-framework/gpu-simulator
+cd <accel-sim-framework/gpu-simulator>
+git apply /path/to/patches/accelsim_trace_f2fd.patch
+
+# 2. Apply optional L1D store-combining patch (default mode 0 = strict original)
+cd <gpgpu-sim-dir>
+git apply /path/to/patches/gpgpusim_sc_modes.patch
+
+# 3. Copy SM89_RTX4090 config into gpgpu-sim/configs/tested-cfgs/
+cp -r configs/SM89_RTX4090 <gpgpu-sim-dir>/configs/tested-cfgs/
+
+# 4. Run the automated benchmark runner / 16-metric scorecard
+export ADA_ROOT=/path/to/your/ada4090
+python3 auto-bench/autobench.py --dry-run <manifest.json>
+python3 auto-bench/score_memfix.py <run-dir> ./out
+```
+
+*No proprietary NVIDIA source, benchmark binaries, CUDA traces, or internal lab host/user details are included. Paths in `auto-bench/` use portable `$ADA_ROOT` / `$CONDA_PREFIX` placeholders.*

@@ -1,0 +1,107 @@
+diff --git a/gpu-simulator/accel-sim.cc b/gpu-simulator/accel-sim.cc
+index 475e004..682d963 100644
+--- a/gpu-simulator/accel-sim.cc
++++ b/gpu-simulator/accel-sim.cc
+@@ -95,32 +95,38 @@ void accel_sim_framework::parse_commandlist() {
+   // the window_size or we have read every command from commandlist
+   while (kernels_info.size() < window_size && commandlist_index < commandlist.size()) {
+     trace_kernel_info_t *kernel_info = NULL;
+-    if (commandlist[commandlist_index].m_type == command_type::device_memset_d8) {
+-      // Only initialize sector residency. This does not simulate memset duration.
+-      size_t addr = 0, bytes = 0;
++    const auto type = commandlist[commandlist_index].m_type;
++    if (type == command_type::device_memset_d8 ||
++        type == command_type::cpu_gpu_mem_copy) {
+       const auto &cmd = commandlist[commandlist_index++].command_string;
++      size_t addr = 0, bytes = 0;
+       tracer.parse_memcpy_info(cmd, addr, bytes);
++      if (type == command_type::cpu_gpu_mem_copy)
++        std::cout << "launching memcpy command : " << cmd << std::endl;
++      if (!bytes) continue;
+       if (bytes > SIZE_MAX - addr) {
+-        std::cerr << "Invalid MemsetD8 address range: " << cmd << std::endl;
++        std::cerr << "Invalid initialization range: " << cmd << std::endl;
+         exit(EXIT_FAILURE);
+       }
+-      // Align the first touched sector. Bound each call because the backend
+-      // iterates with a 32-bit byte offset, even on 64-bit hosts.
+-      const size_t end = addr + bytes;
+-      size_t first = addr & ~size_t(31);
++      size_t end = addr + bytes;
++      constexpr size_t sector = 32;
++      if (tconfig.memcpy_full_sectors_only() && type == command_type::cpu_gpu_mem_copy) {
++        // A partially written sector may still require a read on first use.
++        const size_t skip = (sector - addr % sector) % sector;
++        if (skip >= bytes) continue;
++        addr += skip;
++        end -= end % sector;
++      } else if (type == command_type::device_memset_d8) {
++        addr -= addr % sector;
++      }
++      // Preserve the backend's original step for legacy HtoD traces and
++      // bound each call because the backend uses a 32-bit byte offset.
+       constexpr size_t chunk = size_t(1) << 30;
+-      while (bytes && first < end) {
+-        const size_t count = end - first > chunk ? chunk : end - first;
+-        m_gpgpu_sim->perf_memcpy_to_gpu(first, count);
+-        first += count;
++      while (addr < end) {
++        const size_t count = end - addr > chunk ? chunk : end - addr;
++        m_gpgpu_sim->perf_memcpy_to_gpu(addr, count);
++        addr += count;
+       }
+-    } else if (commandlist[commandlist_index].m_type == command_type::cpu_gpu_mem_copy) {
+-      size_t addre, Bcount;
+-      tracer.parse_memcpy_info(commandlist[commandlist_index].command_string, addre, Bcount);
+-      std::cout << "launching memcpy command : "
+-                << commandlist[commandlist_index].command_string << std::endl;
+-      m_gpgpu_sim->perf_memcpy_to_gpu(addre, Bcount);
+-      commandlist_index++;
+     } else if (commandlist[commandlist_index].m_type == command_type::kernel_launch) {
+       // Read trace header info for window_size number of kernels
+       kernel_trace_t *kernel_trace_info =
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config
+index 07bfd77..a186ccb 100644
+--- a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config
+@@ -1,3 +1,5 @@
++# Warm host copies only supply complete 32-byte sectors on first read.
++-trace_memcpy_full_sectors_only 1
+ -trace_opcode_latency_initiation_int 2,2
+ -trace_opcode_latency_initiation_sp 2,1
+ -trace_opcode_latency_initiation_dp 64,64
+diff --git a/gpu-simulator/trace-driven/trace_driven.cc b/gpu-simulator/trace-driven/trace_driven.cc
+index 4dbc8ed..5eac330 100644
+--- a/gpu-simulator/trace-driven/trace_driven.cc
++++ b/gpu-simulator/trace-driven/trace_driven.cc
+@@ -875,6 +875,10 @@ void trace_warp_inst_t::parseSASSInstruction(
+ trace_config::trace_config() {}
+ 
+ void trace_config::reg_options(option_parser_t opp) {
++  option_parser_register(opp, "-trace_memcpy_full_sectors_only", OPT_BOOL,
++                         &m_memcpy_full_sectors_only,
++                         "Only prefill fully copied 32-byte L2 sectors on HtoD",
++                         "0");
+   option_parser_register(opp, "-trace", OPT_CSTR, &g_traces_filename,
+                          "traces kernel file"
+                          "traces kernel file directory",
+diff --git a/gpu-simulator/trace-driven/trace_driven.h b/gpu-simulator/trace-driven/trace_driven.h
+index b340e08..451a1f0 100644
+--- a/gpu-simulator/trace-driven/trace_driven.h
++++ b/gpu-simulator/trace-driven/trace_driven.h
+@@ -131,6 +131,7 @@ class trace_config {
+                    unsigned &initiation_interval) const;
+   void parse_config();
+   void reg_options(option_parser_t opp);
++  bool memcpy_full_sectors_only() const { return m_memcpy_full_sectors_only; }
+   char *get_traces_filename() { return g_traces_filename; }
+ 
+  private:
+@@ -139,6 +140,7 @@ class trace_config {
+   unsigned specialized_unit_latency[SPECIALIZED_UNIT_NUM];
+   unsigned specialized_unit_initiation[SPECIALIZED_UNIT_NUM];
+ 
++  bool m_memcpy_full_sectors_only = false;
+   char *g_traces_filename;
+   char *trace_opcode_latency_initiation_int;
+   char *trace_opcode_latency_initiation_sp;

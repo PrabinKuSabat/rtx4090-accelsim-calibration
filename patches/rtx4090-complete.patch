@@ -1,0 +1,844 @@
+diff --git a/gpu-simulator/ISA_Def/ampere_opcode.h b/gpu-simulator/ISA_Def/ampere_opcode.h
+index afc997d..daa4666 100644
+--- a/gpu-simulator/ISA_Def/ampere_opcode.h
++++ b/gpu-simulator/ISA_Def/ampere_opcode.h
+@@ -10,6 +10,7 @@
+ #include "trace_opcode.h"
+ 
+ #define AMPERE_RTX_BINART_VERSION 86
++#define ADA_RTX_BINARY_VERSION 89
+ #define AMPERE_A100_BINART_VERSION 80
+ 
+ // TO DO: moving this to a yml or def files
+diff --git a/gpu-simulator/accel-sim.cc b/gpu-simulator/accel-sim.cc
+index c709f4b..682d963 100644
+--- a/gpu-simulator/accel-sim.cc
++++ b/gpu-simulator/accel-sim.cc
+@@ -95,13 +95,38 @@ void accel_sim_framework::parse_commandlist() {
+   // the window_size or we have read every command from commandlist
+   while (kernels_info.size() < window_size && commandlist_index < commandlist.size()) {
+     trace_kernel_info_t *kernel_info = NULL;
+-    if (commandlist[commandlist_index].m_type == command_type::cpu_gpu_mem_copy) {
+-      size_t addre, Bcount;
+-      tracer.parse_memcpy_info(commandlist[commandlist_index].command_string, addre, Bcount);
+-      std::cout << "launching memcpy command : "
+-                << commandlist[commandlist_index].command_string << std::endl;
+-      m_gpgpu_sim->perf_memcpy_to_gpu(addre, Bcount);
+-      commandlist_index++;
++    const auto type = commandlist[commandlist_index].m_type;
++    if (type == command_type::device_memset_d8 ||
++        type == command_type::cpu_gpu_mem_copy) {
++      const auto &cmd = commandlist[commandlist_index++].command_string;
++      size_t addr = 0, bytes = 0;
++      tracer.parse_memcpy_info(cmd, addr, bytes);
++      if (type == command_type::cpu_gpu_mem_copy)
++        std::cout << "launching memcpy command : " << cmd << std::endl;
++      if (!bytes) continue;
++      if (bytes > SIZE_MAX - addr) {
++        std::cerr << "Invalid initialization range: " << cmd << std::endl;
++        exit(EXIT_FAILURE);
++      }
++      size_t end = addr + bytes;
++      constexpr size_t sector = 32;
++      if (tconfig.memcpy_full_sectors_only() && type == command_type::cpu_gpu_mem_copy) {
++        // A partially written sector may still require a read on first use.
++        const size_t skip = (sector - addr % sector) % sector;
++        if (skip >= bytes) continue;
++        addr += skip;
++        end -= end % sector;
++      } else if (type == command_type::device_memset_d8) {
++        addr -= addr % sector;
++      }
++      // Preserve the backend's original step for legacy HtoD traces and
++      // bound each call because the backend uses a 32-bit byte offset.
++      constexpr size_t chunk = size_t(1) << 30;
++      while (addr < end) {
++        const size_t count = end - addr > chunk ? chunk : end - addr;
++        m_gpgpu_sim->perf_memcpy_to_gpu(addr, count);
++        addr += count;
++      }
+     } else if (commandlist[commandlist_index].m_type == command_type::kernel_launch) {
+       // Read trace header info for window_size number of kernels
+       kernel_trace_t *kernel_trace_info =
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/README.md b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/README.md
+new file mode 100644
+index 0000000..bb4ea09
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/README.md
+@@ -0,0 +1,117 @@
++# Experimental RTX 4090 SASS configuration
++
++Select `RTX4090-SASS` with the standard Accel-Sim launcher. The two config files
++live together in the framework to keep the backend checkout unchanged.
++This targets v2.0.1 and GPGPU-Sim 4195dd4f229cbf03f4f38c49139ae94d01d23f03.
++The SM 8.9 decoder reuses the Ampere opcode table. Only overlapping instructions
++are supported. Check the kernel count and completion marker after each run.
++Unsupported traces can return a successful shell status without statistics.
++
++## What is modeled
++
++The starting point was the included RTX 3070 model. CUDA device properties
++gave 128 SMs, 1,536 threads and 24 blocks per SM, a 384-bit memory bus and
++75,497,472 bytes of L2. We use one SM per simulated cluster. The chosen
++24 channels at 16 bits each and four transfers per 5.25 GHz memory clock
++model a peak 1,008 GB/s. The SM clock uses the reported 2,565 MHz.
++The interconnect and L2 clocks are assumptions.
++The default enables input-copy fills because run_hw.py profiles application
++replay with cache control disabled. Setting -gpgpu_perf_sim_memcpy to 0
++reproduces the no-fill control. It still permits reuse across kernels.
++
++There are 48 logical cache slices. Each has 512 sets of 24 lines of 128 bytes,
++giving 72 MiB in total. Linear indexing within slices and IPOLY-modulo routing
++across the 48 slices are modeling choices. The cache geometry, scheduling,
++latencies, shared-memory partition policy, launch cost and DRAM timings
++have not been independently calibrated. This is a starting point for SASS
++correlation. PTX, power and Ada-exclusive instructions are outside this test.
++
++## Validation recipe
++
++Follow the [v2.0.1 quick start](https://github.com/accel-sim/accel-sim-framework/tree/v2.0.1#quick-start)
++with CUDA 12.4, NVBit 1.8 and GPU App Collection
++4dd36a8d23ba90a02fab0f1a8f8e6d697617fdc7. For these Rodinia Makefiles pass
++`GENCODE_ARCH=-arch=sm_89` to make and verify the cubins. Keep simulated
++libcudart out of the hardware environment. Use the standard suite inputs.
++Run from the framework root with the simulator and app environments sourced.
++
++```bash
++./util/tracer_nvbit/run_hw_trace.py -B rodinia_2.0-ft -D 0 --spinlock_handling none
++./util/hw_stats/run_hw.py -B rodinia_2.0-ft -D 0 --nsight_profiler --disable_nvprof -R 3
++./util/job_launching/run_simulations.py -B rodinia_2.0-ft -C RTX4090-SASS -T ./hw_run/traces/device-0/12.4/ -N adaFT --launcher local --cores 6
++./util/job_launching/monitor_func_test.py -v -N adaFT
++./util/job_launching/get_stats.py -R -k -K -N adaFT > per.kernel.stats.csv
++./util/plotting/plot-correlation.py -c per.kernel.stats.csv -H ./hw_run/device-0/12.4 -S summary.json
++```
++
++For the optional miss counters, add `--stats_yml ./util/job_launching/stats/rtx4090.yml`
++to get_stats and use the resulting CSV with
++`--data_mappings ./util/plotting/rtx4090_mappings.py` in the correlator.
++The optional mapping adds MISS and SECTOR_MISS. It keeps pending reads and
++allocating writes visible in separate charts. These diagnostics do not change
++the simulated events. For a cold-start sensitivity study use a new launch name,
++`--per-kernel` on the launcher and `--per-kernel-dirs` on get_stats.
++
++## Opt-in byte clears for warm L2 replay
++
++For a serial application with device buffers initialized by cudaMemset,
++prefix the trace command above with `TRACE_MEMSET_D8=1`. Rebuild the
++tracer, its postprocessor and the simulator before collecting new traces.
++The default is off. Existing traces contain no such events. The callback
++records successful cuMemsetD8_v2 operations with nonzero lengths.
++The trace command is `MemsetD8,0xADDRESS,BYTES`.
++
++With -gpgpu_perf_sim_memcpy enabled, replay populates the 32-byte sectors
++touched by the clear via the existing cache initialization path. This is a
++residency approximation. It does not model data values, memset time, writes
++to DRAM or asynchronous stream ordering. Use whole-application replay with
++concurrent kernels disabled. Per-kernel jobs intentionally omit initialization.
++
++To reproduce the paired check, run the same trace directory with the previous
++SM89-enabled build and the updated one. Use distinct run directories and
++launch names. The old parser ignores the new record. Run the optional cache
++correlator on each with the same hardware reference and preserve both output
++folders. Pass the Streamcluster kernelslist.g path and the two correlator
++folders (control first) to check_memset.py. The check compares per-launch
++absolute miss counts, including kernels where hardware recorded zero.
++
++The additional L2 write chart subtracts hits and write allocations from
++accepted writes. It is a diagnostic for this lazy-fetch configuration.
++Keep the original raw tag misses and the write-through L1 counters separate.
++An allocation does not imply an L2 tag hit or a DRAM write.
++
++## Explicit host-copy policy
++
++The 4090 trace config opts into `-trace_memcpy_full_sectors_only 1`.
++For a host copy covering [start, end), replay warms the range from start
++rounded up to 32 bytes to end rounded down to 32 bytes. A partial boundary
++does not warm a new sector. The default remains off for other targets.
++This models first reads after a single copy to fresh storage. It does not
++invalidate already resident lines or merge several partial writes into a
++complete sector. The memcpy switch still gates the backend fills.
++
++To exercise the policy, compile tests/copy_boundary.cu for sm_89. Register
++it as a no-argument application with the launcher. Use the workflow above
++with that application, then run tests/check_boundary.py on the generated
++l2-read-misses.*.kernel.raw.csv. Each case uses a new page. The test
++checks that each partially initialized sector incurs one first-read miss,
++including the case where both endpoints lie in the same sector.
++
++## Signed subword regression
++
++Nearest Neighbor uses LDG.E.S8 to read bytes of 49-byte records. A
++four-byte default produces extra sector requests on the last three bytes
++of a sector. The parser test in trace-parser/tests/signed-width.cpp links
++against the trace-parser library and zstd. It verifies both the corrected
++format and old records with a reported width of four. Rebuild the NVBit
++tracer to emit the corrected widths on new traces.
++
++## Scope of validation
++
++The native CUDA 12.4 Rodinia 2.0 functional inputs produced 193 launches
++across ten programs. Compare the global-sector counters at each launch
++and keep absolute errors when the hardware count is zero. In particular,
++the L2 read counter is scoped to TEX-source sectors. All-source L2 and
++DRAM counters include additional traffic. Agreement on these small, warm
++inputs does not establish L2 replacement behavior on capacity workloads,
++nor does it establish timing or bandwidth accuracy.
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/check_memset.py b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/check_memset.py
+new file mode 100644
+index 0000000..20f62b1
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/check_memset.py
+@@ -0,0 +1,51 @@
++"""Check a matched Streamcluster run using the official trace and raw plots."""
++import argparse
++from pathlib import Path
++
++
++def misses(folder):
++    files = list(folder.glob("l2-read-misses.*.kernel.raw.csv"))
++    if len(files) != 1:
++        raise ValueError("Expected one L2 read miss chart per experiment")
++    result = {}
++    for line in files[0].read_text().splitlines():
++        if not line.startswith("streamcluster-rodinia-2.0-ft/"):
++            continue
++        name, hw, sim, _ = line.rsplit(",", 3)
++        key = name.split(" (Err=")[0]
++        if key in result:
++            raise ValueError(f"Repeated launch identifier {key}")
++        result[key] = (float(hw), float(sim))
++    return result
++
++
++def check(trace, control, replay):
++    commands = trace.read_text().splitlines()
++    clears = 0
++    launches = 0
++    for line in commands:
++        if line.startswith("MemsetD8,"):
++            _, address, length = line.split(",")
++            assert int(address, 16) and int(length) > 0
++            clears += 1
++        if line.startswith("kernel-"):
++            assert clears == 2, f"Expected two clears before launch {launches + 1}"
++            clears = 0
++            launches += 1
++    before, after = misses(control), misses(replay)
++    assert launches and not clears and len(before) == launches
++    assert list(before) == list(after)
++    assert all(before[k][0] == after[k][0] for k in before)
++    errors = [sum(abs(hw - sim) for hw, sim in data.values())
++              for data in (before, after)]
++    print(f"{launches} launches, absolute sector error {errors[0]} -> {errors[1]}")
++    assert errors[1] < errors[0], "Check whether the reference used warm caches"
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("trace", type=Path, help="Streamcluster kernelslist.g")
++    parser.add_argument("control", type=Path, help="Control correl-html folder")
++    parser.add_argument("replay", type=Path, help="Patched correl-html folder")
++    args = parser.parse_args()
++    check(args.trace, args.control, args.replay)
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/gpgpusim.config b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/gpgpusim.config
+new file mode 100644
+index 0000000..9bc707f
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/gpgpusim.config
+@@ -0,0 +1,130 @@
++-gpgpu_ptx_instruction_classification 0
++-gpgpu_ptx_sim_mode 0
++-gpgpu_ptx_force_max_capability 89
++
++-gpgpu_stack_size_limit 1024
++-gpgpu_heap_size_limit 8388608
++-gpgpu_runtime_sync_depth_limit 2
++-gpgpu_runtime_pending_launch_count_limit 2048
++-gpgpu_kernel_launch_latency 5000
++-gpgpu_TB_launch_latency 0
++-gpgpu_max_concurrent_kernel 128
++
++-gpgpu_compute_capability_major 8
++-gpgpu_compute_capability_minor 9
++
++-gpgpu_ptx_convert_to_ptxplus 0
++-gpgpu_ptx_save_converted_ptxplus 0
++
++-gpgpu_n_clusters 128
++-gpgpu_n_cores_per_cluster 1
++-gpgpu_n_mem 24
++-gpgpu_n_sub_partition_per_mchannel 2
++
++-gpgpu_clock_domains 2565:2565:2565:5250
++
++-gpgpu_shader_registers 65536
++-gpgpu_registers_per_block 65536
++-gpgpu_occupancy_sm_number 89
++
++-gpgpu_shader_core_pipeline 1536:32
++-gpgpu_shader_cta 24
++-gpgpu_simd_model 1
++
++-gpgpu_pipeline_widths 4,4,4,4,4,4,4,4,4,4,8,4,4
++-gpgpu_num_sp_units 4
++-gpgpu_num_sfu_units 4
++-gpgpu_num_dp_units 4
++-gpgpu_num_int_units 4
++-gpgpu_tensor_core_avail 1
++-gpgpu_num_tensor_core_units 4
++
++-ptx_opcode_latency_int 4,4,4,4,21
++-ptx_opcode_initiation_int 2,2,2,2,2
++-ptx_opcode_latency_fp 4,4,4,4,39
++-ptx_opcode_initiation_fp 1,1,1,1,2
++-ptx_opcode_latency_dp 64,64,64,64,330
++-ptx_opcode_initiation_dp 64,64,64,64,130
++-ptx_opcode_latency_sfu 21
++-ptx_opcode_initiation_sfu 8
++-ptx_opcode_latency_tesnor 64
++-ptx_opcode_initiation_tensor 64
++
++-gpgpu_sub_core_model 1
++-gpgpu_enable_specialized_operand_collector 0
++-gpgpu_operand_collector_num_units_gen 8
++-gpgpu_operand_collector_num_in_ports_gen 8
++-gpgpu_operand_collector_num_out_ports_gen 8
++-gpgpu_num_reg_banks 8
++-gpgpu_reg_file_port_throughput 2
++
++-gpgpu_num_sched_per_core 4
++-gpgpu_scheduler lrr
++-gpgpu_max_insn_issue_per_warp 1
++-gpgpu_dual_issue_diff_exec_units 1
++
++-gpgpu_adaptive_cache_config 1
++-gpgpu_shmem_option 0,8,16,32,64,100
++-gpgpu_unified_l1d_size 128
++-gpgpu_l1_banks 4
++-gpgpu_cache:dl1 S:4:128:256,L:T:m:L:L,A:384:48,16:0,32
++-gpgpu_l1_latency 39
++-gpgpu_gmem_skip_L1D 0
++-gpgpu_flush_l1_cache 1
++-gpgpu_n_cluster_ejection_buffer_size 32
++-gpgpu_l1_cache_write_ratio 25
++
++-gpgpu_shmem_size 102400
++-gpgpu_shmem_sizeDefault 102400
++-gpgpu_shmem_per_block 49152
++-gpgpu_smem_latency 29
++-gpgpu_shmem_num_banks 32
++-gpgpu_shmem_limited_broadcast 0
++-gpgpu_shmem_warp_parts 1
++-gpgpu_coalesce_arch 89
++
++-gpgpu_cache:dl2 S:512:128:24,L:B:m:L:L,A:192:4,32:0,32
++-gpgpu_cache:dl2_texture_only 0
++-gpgpu_dram_partition_queues 64:64:64:64
++-gpgpu_perf_sim_memcpy 1
++-gpgpu_memory_partition_indexing 6
++
++-gpgpu_cache:il1 N:64:128:16,L:R:f:N:L,S:2:48,4
++-gpgpu_inst_fetch_throughput 4
++-gpgpu_tex_cache:l1 N:4:128:256,L:R:m:N:L,T:512:8,128:2
++-gpgpu_const_cache:l1 N:128:64:8,L:R:f:N:L,S:2:64,4
++-gpgpu_perfect_inst_const_cache 1
++
++-network_mode 2
++-icnt_in_buffer_limit 512
++-icnt_out_buffer_limit 512
++-icnt_subnets 2
++-icnt_flit_size 40
++-icnt_arbiter_algo 1
++
++-gpgpu_l2_rop_latency 187
++-dram_latency 254
++
++-gpgpu_dram_scheduler 1
++-gpgpu_frfcfs_dram_sched_queue_size 64
++-gpgpu_dram_return_queue_size 192
++
++-gpgpu_n_mem_per_ctrlr 1
++-gpgpu_dram_buswidth 2
++-gpgpu_dram_burst_length 16
++-dram_data_command_freq_ratio 4
++-gpgpu_mem_address_mask 1
++-gpgpu_mem_addr_mapping dramid@8;00000000.00000000.00000000.00000000.0000RRRR.RRRRRRRR.RBBBCCCC.BCCSSSSS
++
++-gpgpu_dram_timing_opt nbk=16:CCD=4:RRD=12:RCD=24:RAS=55:RP=24:RC=78:CL=24:WL=8:CDLR=10:WR=24:nbkgrp=4:CCDL=6:RTPL=4
++-dram_dual_bus_interface 0
++
++-dram_bnk_indexing_policy 0
++-dram_bnkgrp_indexing_policy 1
++
++-gpgpu_memlatency_stat 14
++-gpgpu_runtime_stat 500
++-enable_ptx_file_line_stats 1
++-visualizer_enabled 0
++
++-power_simulation_enabled 0
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/check_boundary.py b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/check_boundary.py
+new file mode 100644
+index 0000000..631d197
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/check_boundary.py
+@@ -0,0 +1,40 @@
++"""Validate the twenty boundary cases against official Accel-Sim chart output."""
++import argparse
++from pathlib import Path
++
++# (offset, length) in 32-bit words, in copy_boundary.cu launch order.
++CASES = [(0, 8), (0, 9), (0, 15), (0, 16), (0, 17), (0, 31), (0, 32),
++         (0, 33), (0, 127), (0, 128), (1, 7), (1, 8), (1, 15), (1, 16),
++         (3, 37), (5, 64), (0, 1), (0, 4), (0, 63), (0, 65)]
++
++
++def check(chart):
++    found = set()
++    for line in chart.read_text().splitlines():
++        if not line.startswith("copy_boundary/"):
++            continue
++        key, hardware, model, _ = line.rsplit(",", 3)
++        launch = int(key.split(" (Err=")[0].rsplit("--", 1)[1])
++        if launch in found or launch not in range(len(CASES)):
++            raise ValueError(f"Unexpected launch index {launch}")
++        found.add(launch)
++        first, count = CASES[launch]
++        end = first + count
++        # Count distinct incomplete sectors. Both ends can refer to one.
++        partial = set()
++        if first % 8:
++            partial.add(first // 8)
++        if end % 8:
++            partial.add(end // 8)
++        if float(hardware) != len(partial) or float(model) != len(partial):
++            raise ValueError(f"Launch {launch} expected {len(partial)}, "
++                             f"measured {hardware}, simulated {model}")
++    if len(found) != len(CASES):
++        raise ValueError(f"Expected {len(CASES)} launches, found {len(found)}")
++    print(f"Verified all {len(found)} first-read miss counts")
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("chart", type=Path)
++    check(parser.parse_args().chart)
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/copy_boundary.cu b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/copy_boundary.cu
+new file mode 100644
+index 0000000..f07c7c2
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/tests/copy_boundary.cu
+@@ -0,0 +1,34 @@
++// Probe fully and partially initialized sectors with distinct allocations.
++#include <cuda_runtime.h>
++#include <cstdio>
++#define OK(expr) do { auto rc=(expr); if(rc!=cudaSuccess) { \
++  fprintf(stderr,"%s: %s\n",#expr,cudaGetErrorString(rc)); return 1; } } while(0)
++
++__global__ void read_range(const unsigned *in, unsigned *out, int n) {
++  int i = threadIdx.x;
++  if (i < n) out[i] = in[i] ^ 37U;
++}
++
++int main() {
++  const int cases[][2] = {{0,8},{0,9},{0,15},{0,16},{0,17},{0,31},{0,32},
++                         {0,33},{0,127},{0,128},{1,7},{1,8},{1,15},{1,16},
++                         {3,37},{5,64},{0,1},{0,4},{0,63},{0,65}};
++  unsigned *in,*out,host[128],back[128];
++  OK(cudaMalloc(&in, sizeof(cases)/sizeof(cases[0])*4096));
++  OK(cudaMalloc(&out, sizeof(back)));
++  for (int i=0;i<128;i++) host[i]=i*19+3;
++  int k=0;
++  for (auto &c:cases) {
++    auto p=in+(k++)*1024+c[0];
++    int n=c[1];
++    OK(cudaMemcpy(p,host,n*sizeof(unsigned),cudaMemcpyHostToDevice));
++    read_range<<<1,128>>>(p,out,n);
++    OK(cudaGetLastError());
++    OK(cudaMemcpy(back,out,n*sizeof(unsigned),cudaMemcpyDeviceToHost));
++    for(int i=0;i<n;i++) if(back[i]!=(host[i]^37U)) return 2;
++    printf("%d offset=%d bytes=%d\n",k,4*c[0],4*n);
++  }
++  OK(cudaFree(out));
++  OK(cudaFree(in));
++  puts("PASSED");
++}
+diff --git a/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config
+new file mode 100644
+index 0000000..a186ccb
+--- /dev/null
++++ b/gpu-simulator/configs/tested-cfgs/SM89_RTX4090/trace.config
+@@ -0,0 +1,25 @@
++# Warm host copies only supply complete 32-byte sectors on first read.
++-trace_memcpy_full_sectors_only 1
++-trace_opcode_latency_initiation_int 2,2
++-trace_opcode_latency_initiation_sp 2,1
++-trace_opcode_latency_initiation_dp 64,64
++-trace_opcode_latency_initiation_sfu 21,8
++-trace_opcode_latency_initiation_tensor 32,32
++
++#execute branch insts on spec unit 1
++#<enabled>,<num_units>,<max_latency>,<ID_OC_SPEC>,<OC_EX_SPEC>,<NAME>
++-specialized_unit_1 1,4,4,4,4,BRA
++-trace_opcode_latency_initiation_spec_op_1 4,4
++
++#TEX unit, make fixed latency for all tex insts
++-specialized_unit_2 1,4,200,4,4,TEX
++-trace_opcode_latency_initiation_spec_op_2 200,4
++
++#tensor unit
++-specialized_unit_3 1,4,32,4,4,TENSOR
++-trace_opcode_latency_initiation_spec_op_3 32,32
++
++#UDP unit, for turing and above
++#for more info about UDP, see https://www.hotchips.org/hc31/HC31_2.12_NVIDIA_final.pdf
++-specialized_unit_4 1,4,4,4,4,UDP
++-trace_opcode_latency_initiation_spec_op_4 4,1
+diff --git a/gpu-simulator/trace-driven/trace_driven.cc b/gpu-simulator/trace-driven/trace_driven.cc
+index 4b070ed..5eac330 100644
+--- a/gpu-simulator/trace-driven/trace_driven.cc
++++ b/gpu-simulator/trace-driven/trace_driven.cc
+@@ -198,7 +198,9 @@ trace_kernel_info_t::trace_kernel_info_t(dim3 gridDim, dim3 blockDim,
+   // resolve the binary version
+   if (kernel_trace_info->binary_verion == HOPPER_H100_BINART_VERSION)
+     OpcodeMap = &Hopper_OpcodeMap;
+-  else if (kernel_trace_info->binary_verion == AMPERE_RTX_BINART_VERSION ||
++  // SM89 support is limited to instructions shared with the Ampere map.
++  else if (kernel_trace_info->binary_verion == ADA_RTX_BINARY_VERSION ||
++           kernel_trace_info->binary_verion == AMPERE_RTX_BINART_VERSION ||
+            kernel_trace_info->binary_verion == AMPERE_A100_BINART_VERSION)
+     OpcodeMap = &Ampere_OpcodeMap;
+   else if (kernel_trace_info->binary_verion == VOLTA_BINART_VERSION)
+@@ -873,6 +875,10 @@ void trace_warp_inst_t::parseSASSInstruction(
+ trace_config::trace_config() {}
+ 
+ void trace_config::reg_options(option_parser_t opp) {
++  option_parser_register(opp, "-trace_memcpy_full_sectors_only", OPT_BOOL,
++                         &m_memcpy_full_sectors_only,
++                         "Only prefill fully copied 32-byte L2 sectors on HtoD",
++                         "0");
+   option_parser_register(opp, "-trace", OPT_CSTR, &g_traces_filename,
+                          "traces kernel file"
+                          "traces kernel file directory",
+diff --git a/gpu-simulator/trace-driven/trace_driven.h b/gpu-simulator/trace-driven/trace_driven.h
+index b340e08..451a1f0 100644
+--- a/gpu-simulator/trace-driven/trace_driven.h
++++ b/gpu-simulator/trace-driven/trace_driven.h
+@@ -131,6 +131,7 @@ class trace_config {
+                    unsigned &initiation_interval) const;
+   void parse_config();
+   void reg_options(option_parser_t opp);
++  bool memcpy_full_sectors_only() const { return m_memcpy_full_sectors_only; }
+   char *get_traces_filename() { return g_traces_filename; }
+ 
+  private:
+@@ -139,6 +140,7 @@ class trace_config {
+   unsigned specialized_unit_latency[SPECIALIZED_UNIT_NUM];
+   unsigned specialized_unit_initiation[SPECIALIZED_UNIT_NUM];
+ 
++  bool m_memcpy_full_sectors_only = false;
+   char *g_traces_filename;
+   char *trace_opcode_latency_initiation_int;
+   char *trace_opcode_latency_initiation_sp;
+diff --git a/gpu-simulator/trace-parser/tests/signed-width.cpp b/gpu-simulator/trace-parser/tests/signed-width.cpp
+new file mode 100644
+index 0000000..604e023
+--- /dev/null
++++ b/gpu-simulator/trace-parser/tests/signed-width.cpp
+@@ -0,0 +1,28 @@
++// Link against trace-parser and zstd. Tests both new and legacy traces.
++#include "../trace_parser.h"
++#include <cstdio>
++
++int main() {
++  const struct {
++    const char *opcode;
++    unsigned bytes;
++  } cases[] = {{"LDG.E.S8", 1},  {"LDG.E.S16", 2}, {"LDG.E.U8", 1},
++               {"LDG.E.U16", 2}, {"LDG.E", 4},     {"LDG.E.64", 8},
++               {"LDG.E.128", 16}, {"LDG.E.STRONG.SYS", 4}};
++  for (const auto &test : cases) {
++    for (unsigned recorded : {4u, test.bytes}) {
++      inst_trace_t inst;
++      // One active lane. Older traces recorded the four-byte fallback.
++      std::string line = std::string("b0 1 1 R0 ") + test.opcode +
++                         " 1 R4 " + std::to_string(recorded) + " 0 101e 0";
++      if (!inst.parse_from_string(line, 3, 0) || !inst.memadd_info ||
++          inst.memadd_info->width != test.bytes ||
++          inst.memadd_info->addrs[0] != 0x101e) {
++        std::fprintf(stderr, "%s (recorded %u) expected %u bytes\n",
++                     test.opcode, recorded, test.bytes);
++        return 1;
++      }
++    }
++  }
++  return 0;
++}
+diff --git a/gpu-simulator/trace-parser/trace_parser.cc b/gpu-simulator/trace-parser/trace_parser.cc
+index 316da18..9cb5f1b 100644
+--- a/gpu-simulator/trace-parser/trace_parser.cc
++++ b/gpu-simulator/trace-parser/trace_parser.cc
+@@ -61,6 +61,10 @@ std::vector<std::string> inst_trace_t::get_opcode_tokens() const {
+ unsigned inst_trace_t::get_datawidth_from_opcode(
+     const std::vector<std::string> &opcode) const {
+   for (unsigned i = 0; i < opcode.size(); ++i) {
++    // Signed subword loads use S8/S16 in SASS. A four-byte fallback
++    // creates spurious sectors for lanes near a 32-byte boundary.
++    if (opcode[i] == "S8") return 1;
++    if (opcode[i] == "S16") return 2;
+     if (is_number(opcode[i])) {
+       return (std::stoi(opcode[i], NULL) / 8);
+     } else if (opcode[i][0] == 'U' && is_number(opcode[i].substr(1))) {
+@@ -408,7 +412,12 @@ std::vector<trace_command> trace_parser::parse_commandlist_file() {
+     getline(fs, line);
+     if (line.empty())
+       continue;
+-    else if (line.substr(0, 10) == "MemcpyHtoD") {
++    else if (line.compare(0, 9, "MemsetD8,") == 0) {
++      trace_command command;
++      command.command_string = line;
++      command.m_type = command_type::device_memset_d8;
++      commandlist.push_back(command);
++    } else if (line.substr(0, 10) == "MemcpyHtoD") {
+       trace_command command;
+       command.command_string = line;
+       command.m_type = command_type::cpu_gpu_mem_copy;
+diff --git a/gpu-simulator/trace-parser/trace_parser.h b/gpu-simulator/trace-parser/trace_parser.h
+index 7e76064..a08c6ea 100644
+--- a/gpu-simulator/trace-parser/trace_parser.h
++++ b/gpu-simulator/trace-parser/trace_parser.h
+@@ -21,6 +21,7 @@ enum command_type {
+   kernel_launch = 1,
+   cpu_gpu_mem_copy,
+   gpu_cpu_mem_copy,
++  device_memset_d8,
+ };
+ 
+ enum address_space { GLOBAL_MEM = 1, SHARED_MEM, LOCAL_MEM, TEX_MEM };
+diff --git a/util/job_launching/configs/define-standard-cfgs.yml b/util/job_launching/configs/define-standard-cfgs.yml
+index b8110d5..c240ca9 100644
+--- a/util/job_launching/configs/define-standard-cfgs.yml
++++ b/util/job_launching/configs/define-standard-cfgs.yml
+@@ -11,6 +11,10 @@ TITANXX:
+ TITANK:
+     base_file: "$GPGPUSIM_ROOT/configs/tested-cfgs/SM3_KEPLER_TITAN/gpgpusim.config"
+ 
++# Ada RTX 4090 (experimental SASS replay)
++RTX4090:
++    base_file: "$ACCELSIM_ROOT/configs/tested-cfgs/SM89_RTX4090/gpgpusim.config"
++
+ #Ampere RTX 3070
+ RTX3070:
+     base_file: "$GPGPUSIM_ROOT/configs/tested-cfgs/SM86_RTX3070/gpgpusim.config"
+diff --git a/util/job_launching/stats/rtx4090.yml b/util/job_launching/stats/rtx4090.yml
+new file mode 100644
+index 0000000..473c580
+--- /dev/null
++++ b/util/job_launching/stats/rtx4090.yml
+@@ -0,0 +1,79 @@
++# Collect contains the name of the stats you want to collect.
++# Under the name of the stat provide a regex, where the first group
++# Is the value you want printed.
++# If you don't know "how to regex".... Learn how :) It will change your life.
++# Here is a handy regex tester that helps get the thing right faster without re-running stuff:
++#   http://www.regexpal.com/
++
++# These stats are continuously aggregated - even between kerenels and should
++# be diff'd to get the per-kernel stats
++collect_aggregate:
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[MISS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[SECTOR_MISS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[HIT_RESERVED\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[WRITE_ALLOCATED\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[RESERVATION_FAIL\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[MISS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[SECTOR_MISS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[HIT_RESERVED\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[WRITE_ALLOCATED\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[RESERVATION_FAIL\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[MSHR_HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[MISS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[SECTOR_MISS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[HIT_RESERVED\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[WRITE_ALLOCATED\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[RESERVATION_FAIL\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[MSHR_HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[MISS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[SECTOR_MISS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[HIT_RESERVED\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[WRITE_ALLOCATED\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[RESERVATION_FAIL\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[MSHR_HIT\]\s*=\s*(.*)'
++    - 'gpgpu_n_mem_read_global\s*=\s*(.*)'
++    - 'gpgpu_n_mem_write_global\s*=\s*(.*)'
++    - 'gpgpu_n_mem_read_local\s*=\s*(.*)'
++    - 'gpgpu_n_mem_write_local\s*=\s*(.*)'
++    - 'gpgpu_n_load_insn\s*=\s*(.*)'
++    - 'gpgpu_n_store_insn\s*=\s*(.*)'
++    - 'gpgpu_n_shmem_insn\s*=\s*(.*)'
++    - 'gpgpu_n_intrawarp_mshr_merge\s*=\s*(.*)'
++    - 'gpu_tot_sim_insn\s*=\s*(.*)'
++    - 'gpgpu_simulation_time\s*=.*\(([0-9]+) sec\).*'
++    - 'gpu_tot_sim_cycle\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_R\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[CHIPLET_ACC_R\]\[HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[CHIPLET_ACC_R\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[CHIPLET_ACC_W\]\[HIT\]\s*=\s*(.*)'
++    - '\s+L2_cache_stats_breakdown\[CHIPLET_ACC_W\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[HIT\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[HIT\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_W\]\[TOTAL_ACCESS\]\s*=\s*(.*)'
++    - '\s+Total_core_cache_stats_breakdown\[GLOBAL_ACC_R\]\[MSHR_HIT\]\s*=\s*(.*)'
++    - 'gpgpu_n_tot_w_icount\s*=\s*(.*)'
++    - 'total dram reads\s*=\s*(.*)'
++    - 'total dram writes\s*=\s*(.*)'
++    - 'kernel_launch_uid\s*=\s*(.*)'
++    - 'gpgpu_n_shmem_bkconflict\s*=\s*(.*)'
++    - 'gpgpu_n_l1cache_bkconflict\s*=\s*(.*)'
++
++
++# These stats are reset each kernel and should not be diff'd
++# They cannot be used is only collecting the final_kernel stats
++collect_abs:
++    - 'gpu_ipc\s*=\s*(.*)'
++    - 'gpu_occupancy\s*=\s*(.*)%'
++    - 'L2_BW\s*=\s*(.*)\s*GB\/Sec'
++
++# These stats are rates that aggregate - but cannot be diff'd
++# Only valid as a snapshot and most useful for the final kernel launch
++collect_rates:
++    - 'gpgpu_simulation_rate\s+=\s+(.*)\s+\(inst\/sec\)'
++    - 'gpgpu_simulation_rate\s+=\s+(.*)\s+\(cycle\/sec\)'
++    - 'gpgpu_silicon_slowdown\s*=\s*(.*)x'
++    - 'gpu_tot_ipc\s*=\s*(.*)'
+diff --git a/util/plotting/correl_mappings.py b/util/plotting/correl_mappings.py
+index 0825f7f..5fd3870 100644
+--- a/util/plotting/correl_mappings.py
++++ b/util/plotting/correl_mappings.py
+@@ -13,6 +13,7 @@ config_maps = {
+     "GV100": {"Quadro GV100"},
+     "RTX2060": {"GeForce RTX 2060"},
+     "RTX3070": {"GeForce RTX 3070"},
++    "RTX4090": {"NVIDIA GeForce RTX 4090", "GeForce RTX 4090"},
+     "A100": {"NVIDIA A100 80GB PCIe"},
+     "H100": {"NVIDIA H100 80GB HBM3"},
+     "H200": {"NVIDIA H200"},
+diff --git a/util/plotting/rtx4090_mappings.py b/util/plotting/rtx4090_mappings.py
+new file mode 100644
+index 0000000..9639dd5
+--- /dev/null
++++ b/util/plotting/rtx4090_mappings.py
+@@ -0,0 +1,43 @@
++"""Optional RTX 4090 cache diagnostics for plot-correlation.py --data_mappings."""
++from pathlib import Path
++exec((Path(this_directory) / "correl_mappings.py").read_text())
++
++for level, stem, hw_prefix in [
++    ("L1", "Total_core_cache_stats_breakdown", "l1tex__t_sectors_pipe_lsu_mem_global_op_"),
++    ("L2", "L2_cache_stats_breakdown", "lts__t_sectors_srcunit_tex_op_"),
++]:
++    for direction, op, label in [("R", "ld", "read"), ("W", "st", "write")]:
++        prefix = hw_prefix + (op if level == "L1" else label)
++        fields = [("miss", ("MISS", "SECTOR_MISS"), "misses")]
++        if level == "L2":
++            if direction == "R":
++                fields.append(("hit", ("HIT", "HIT_RESERVED"), "hits with pending fills"))
++            else:
++                fields.append(("hit", ("HIT", "WRITE_ALLOCATED"), "hits with allocation"))
++        for lookup, counters, title in fields:
++            keys = [
++                rf"\s+{stem}\[GLOBAL_ACC_{direction}\]\[{counter}\]\s*=\s*(.*)"
++                for counter in counters
++            ]
++            correl_list.append(CorrelStat(
++                chart_name=f"{level} {label} {title}",
++                plotfile=f"{level.lower()}-{label}-{title.replace(' ', '-')}",
++                hw_eval=f'np.average(hw["{prefix}_lookup_{lookup}.sum"])',
++                hw_error=None,
++                sim_eval=" + ".join(f"float(sim[{key!r}])" for key in keys),
++                hw_name="all", drophwnumbelow=0, plottype="log", stattype="counter",
++            ))
++
++# A write allocated by lazy fetch stays in L2. Preserve the tag miss chart
++# and report the non-absorbed remainder separately, never as a DRAM write.
++correl_list.append(CorrelStat(
++    chart_name="L2 writes without hit or allocation",
++    plotfile="l2-write-unabsorbed",
++    hw_eval='np.average(hw["lts__t_sectors_srcunit_tex_op_write_lookup_miss.sum"])',
++    hw_error=None,
++    sim_eval=r'float(sim["\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[TOTAL_ACCESS\]\s*=\s*(.*)"])'
++             r'-float(sim["\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[HIT\]\s*=\s*(.*)"])'
++             r'-float(sim["\s+L2_cache_stats_breakdown\[GLOBAL_ACC_W\]\[WRITE_ALLOCATED\]\s*=\s*(.*)"])',
++    hw_name="NVIDIA GeForce RTX 4090", drophwnumbelow=0,
++    plottype="linear", stattype="counter",
++))
+diff --git a/util/tracer_nvbit/tracer_tool/tracer_tool.cu b/util/tracer_nvbit/tracer_tool/tracer_tool.cu
+index 5db9ff7..1c991f4 100644
+--- a/util/tracer_nvbit/tracer_tool/tracer_tool.cu
++++ b/util/tracer_nvbit/tracer_tool/tracer_tool.cu
+@@ -76,6 +76,7 @@ volatile bool recv_thread_receiving = false;
+ 
+ /* skip flag used to avoid re-entry on the nvbit_callback when issuing
+  * flush_channel kernel call */
++int trace_memset_d8 = 0;
+ bool skip_flag = false;
+ 
+ /* global control variables for this tool */
+@@ -307,6 +308,8 @@ void nvbit_at_init() {
+       "Start instruction tracing from start or wait for cuProfilerStart "
+       "and cuProfilerStop. If set to 0, DYNAMIC_KERNEL_RANGE options have no "
+       "effect");
++  GET_VAR_INT(trace_memset_d8, "TRACE_MEMSET_D8", 0,
++              "Record synchronous byte memset ranges for L2 initialization");
+   GET_VAR_INT(verbose, "TOOL_VERBOSE", 0, "Enable verbosity inside the tool");
+   GET_VAR_INT(enable_compress, "TOOL_COMPRESS", 1, "Enable traces compression");
+   GET_VAR_INT(print_core_id, "TOOL_TRACE_CORE", 0,
+@@ -1004,6 +1007,21 @@ void nvbit_at_cuda_event(CUcontext ctx, int is_exit, nvbit_api_cuda_t cbid,
+     }
+ 
+   } break;
++  // Preserve range and ordering for cache replay, without fabricating HtoD traffic.
++  case API_CUDA_cuMemsetD8_v2: {
++    if (trace_memset_d8 && is_exit && pStatus && *pStatus == CUDA_SUCCESS) {
++      const auto *p = static_cast<const cuMemsetD8_v2_params *>(params);
++      if (!p->N) break;
++      FILE *list = fopen(ctx_kernelslist.at(ctx).c_str(), "a");
++      if (!list) {
++        perror("Unable to append MemsetD8 trace command");
++        exit(EXIT_FAILURE);
++      }
++      fprintf(list, "MemsetD8,0x%016llx,%zu\n",
++              static_cast<unsigned long long>(p->dstDevice), p->N);
++      fclose(list);
++    }
++  } break;
+   // Now we need to record cuda memcpy events
+   case API_CUDA_cuMemcpyHtoD_v2: {
+     if (!is_exit) {
+@@ -1041,6 +1059,10 @@ bool is_number(const std::string &s) {
+ 
+ unsigned get_datawidth_from_opcode(const std::vector<std::string> &opcode) {
+   for (unsigned i = 0; i < opcode.size(); ++i) {
++    // Signed subword loads use S8/S16 in SASS. A four-byte fallback
++    // creates spurious sectors for lanes near a 32-byte boundary.
++    if (opcode[i] == "S8") return 1;
++    if (opcode[i] == "S16") return 2;
+     if (is_number(opcode[i])) {
+       return (std::stoi(opcode[i], NULL) / 8);
+     } else if (opcode[i][0] == 'U' && is_number(opcode[i].substr(1))) {
+diff --git a/util/tracer_nvbit/tracer_tool/traces-processing/post-traces-processing.cpp b/util/tracer_nvbit/tracer_tool/traces-processing/post-traces-processing.cpp
+index 03e1ea4..fc54c04 100644
+--- a/util/tracer_nvbit/tracer_tool/traces-processing/post-traces-processing.cpp
++++ b/util/tracer_nvbit/tracer_tool/traces-processing/post-traces-processing.cpp
+@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
+       getline(ifs, line);
+       if (line.empty())
+         continue;
+-      else if (line.substr(0, 6) == "Memcpy") {
++      else if (line.substr(0, 6) == "Memcpy" || line.compare(0, 9, "MemsetD8,") == 0) {
+         output_lines.push_back(line);
+       } else if (line.substr(0, 6) == "kernel") {
+         filepath = directory + "/" + line;

@@ -1,0 +1,64 @@
+diff --git a/gpu-simulator/trace-parser/tests/signed-width.cpp b/gpu-simulator/trace-parser/tests/signed-width.cpp
+new file mode 100644
+index 0000000..604e023
+--- /dev/null
++++ b/gpu-simulator/trace-parser/tests/signed-width.cpp
+@@ -0,0 +1,28 @@
++// Link against trace-parser and zstd. Tests both new and legacy traces.
++#include "../trace_parser.h"
++#include <cstdio>
++
++int main() {
++  const struct {
++    const char *opcode;
++    unsigned bytes;
++  } cases[] = {{"LDG.E.S8", 1},  {"LDG.E.S16", 2}, {"LDG.E.U8", 1},
++               {"LDG.E.U16", 2}, {"LDG.E", 4},     {"LDG.E.64", 8},
++               {"LDG.E.128", 16}, {"LDG.E.STRONG.SYS", 4}};
++  for (const auto &test : cases) {
++    for (unsigned recorded : {4u, test.bytes}) {
++      inst_trace_t inst;
++      // One active lane. Older traces recorded the four-byte fallback.
++      std::string line = std::string("b0 1 1 R0 ") + test.opcode +
++                         " 1 R4 " + std::to_string(recorded) + " 0 101e 0";
++      if (!inst.parse_from_string(line, 3, 0) || !inst.memadd_info ||
++          inst.memadd_info->width != test.bytes ||
++          inst.memadd_info->addrs[0] != 0x101e) {
++        std::fprintf(stderr, "%s (recorded %u) expected %u bytes\n",
++                     test.opcode, recorded, test.bytes);
++        return 1;
++      }
++    }
++  }
++  return 0;
++}
+diff --git a/gpu-simulator/trace-parser/trace_parser.cc b/gpu-simulator/trace-parser/trace_parser.cc
+index 316da18..8ca41ff 100644
+--- a/gpu-simulator/trace-parser/trace_parser.cc
++++ b/gpu-simulator/trace-parser/trace_parser.cc
+@@ -61,6 +61,10 @@ std::vector<std::string> inst_trace_t::get_opcode_tokens() const {
+ unsigned inst_trace_t::get_datawidth_from_opcode(
+     const std::vector<std::string> &opcode) const {
+   for (unsigned i = 0; i < opcode.size(); ++i) {
++    // Signed subword loads use S8/S16 in SASS. A four-byte fallback
++    // creates spurious sectors for lanes near a 32-byte boundary.
++    if (opcode[i] == "S8") return 1;
++    if (opcode[i] == "S16") return 2;
+     if (is_number(opcode[i])) {
+       return (std::stoi(opcode[i], NULL) / 8);
+     } else if (opcode[i][0] == 'U' && is_number(opcode[i].substr(1))) {
+diff --git a/util/tracer_nvbit/tracer_tool/tracer_tool.cu b/util/tracer_nvbit/tracer_tool/tracer_tool.cu
+index 5db9ff7..bebc95c 100644
+--- a/util/tracer_nvbit/tracer_tool/tracer_tool.cu
++++ b/util/tracer_nvbit/tracer_tool/tracer_tool.cu
+@@ -1041,6 +1041,10 @@ bool is_number(const std::string &s) {
+ 
+ unsigned get_datawidth_from_opcode(const std::vector<std::string> &opcode) {
+   for (unsigned i = 0; i < opcode.size(); ++i) {
++    // Signed subword loads use S8/S16 in SASS. A four-byte fallback
++    // creates spurious sectors for lanes near a 32-byte boundary.
++    if (opcode[i] == "S8") return 1;
++    if (opcode[i] == "S16") return 2;
+     if (is_number(opcode[i])) {
+       return (std::stoi(opcode[i], NULL) / 8);
+     } else if (opcode[i][0] == 'U' && is_number(opcode[i].substr(1))) {

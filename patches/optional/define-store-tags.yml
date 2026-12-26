@@ -1,0 +1,2 @@
+STORETAGS:
+    extra_params: "-gpgpu_report_l1_store_tags 1"

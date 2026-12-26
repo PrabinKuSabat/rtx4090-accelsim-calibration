@@ -1,0 +1,14 @@
+diff --git a/gpu-simulator/trace-driven/trace_driven.cc b/gpu-simulator/trace-driven/trace_driven.cc
+index 5eac330..d5b718e 100644
+--- a/gpu-simulator/trace-driven/trace_driven.cc
++++ b/gpu-simulator/trace-driven/trace_driven.cc
+@@ -295,6 +295,9 @@ bool trace_warp_inst_t::parse_from_trace_struct(
+   // get the opcode
+   std::vector<std::string> opcode_tokens = trace.get_opcode_tokens();
+   const std::string &opcode1 = opcode_tokens[0];
++  is_sys_scope_load = opcode1 == "LDG" &&
++                      trace.check_opcode_contain(opcode_tokens, "STRONG") &&
++                      trace.check_opcode_contain(opcode_tokens, "SYS");
+   const std::string &opcode = trace.opcode;
+ 
+   // Set instruction operand type based on the opcode for all instructions

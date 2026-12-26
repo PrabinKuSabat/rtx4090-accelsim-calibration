@@ -1,0 +1,175 @@
+diff --git a/src/gpgpu-sim/gpu-cache.cc b/src/gpgpu-sim/gpu-cache.cc
+index 22b7b0d..c2b2e41 100644
+--- a/src/gpgpu-sim/gpu-cache.cc
++++ b/src/gpgpu-sim/gpu-cache.cc
+@@ -1235,15 +1235,30 @@ void baseline_cache::cycle() {
+     // queue. Search only the current group of plain stores at the same PC.
+     // Never cross a load, overlapping store, or different instruction.
+     bool wait = false;
+-    if (m_store_combine_cycles && mf->can_combine_store()) {
++    const bool sc_same_warp = (m_store_combine_mode >= 1);
++    const bool sc_overlap = (m_store_combine_mode >= 2);
++    const bool sc_cross_pc = (m_store_combine_mode >= 3);
++    const bool sc_skip_indep = (m_store_combine_mode >= 4);
++    const bool sc_nonblock = (m_store_combine_mode >= 5);
++    if (m_store_combine_cycles && mf->can_combine_store(sc_overlap)) {
+       const auto now = m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle;
+       // The miss queue receives a 32-bit timestamp, which can wrap.
+       wait = static_cast<unsigned>(now - mf->status_time()) <
+              m_store_combine_cycles;
+       for (size_t i = 1; i < m_miss_queue.size();) {
+         mem_fetch *next = m_miss_queue[i];
+-        if (!next->can_combine_store() || next->get_pc() != mf->get_pc() ||
+-            next->get_streamID() != mf->get_streamID()) {
++        if (next->get_streamID() != mf->get_streamID() ||
++            (sc_skip_indep && next->isatomic())) {
++          wait = false;
++          break;
++        }
++        if (!next->can_combine_store(sc_overlap) ||
++            (!sc_cross_pc && next->get_pc() != mf->get_pc())) {
++          if (sc_skip_indep && next->get_addr() != mf->get_addr()) {
++            if (sc_nonblock) wait = false;
++            ++i;
++            continue;
++          }
+           wait = false;
+           break;
+         }
+@@ -1251,13 +1266,13 @@ void baseline_cache::cycle() {
+           ++i;
+           continue;
+         }
+-        if (!mf->combine_store(next)) {
++        if (!mf->combine_store(next, sc_same_warp, sc_overlap)) {
+           wait = false;
+           break;
+         }
+         m_miss_queue.erase(m_miss_queue.begin() + i);
+         m_gpu->record_combined_store();
+-        if (!mf->can_combine_store()) {
++        if (!mf->can_combine_store(sc_overlap)) {
+           wait = false;
+           break;
+         }
+@@ -2270,6 +2285,7 @@ data_cache::data_cache(const char *name, cache_config &config, int core_id,
+   if (wrbk_type == L1_WRBK_ACC && config.get_write_policy() == WRITE_THROUGH &&
+       config.get_atom_sz() == SECTOR_SIZE)
+     m_store_combine_cycles = gpu->get_config().l1_store_combine_cycles();
++    m_store_combine_mode = gpu->get_config().l1_store_combine_mode();
+   if (wrbk_type == L2_WRBK_ACC && config.is_sector_cache() &&
+       config.get_write_policy() == WRITE_BACK &&
+       config.get_write_allocate_policy() == LAZY_FETCH_ON_READ &&
+diff --git a/src/gpgpu-sim/gpu-cache.h b/src/gpgpu-sim/gpu-cache.h
+index 768a356..ce3c6f4 100644
+--- a/src/gpgpu-sim/gpu-cache.h
++++ b/src/gpgpu-sim/gpu-cache.h
+@@ -1429,6 +1429,7 @@ class baseline_cache : public cache_t {
+   mshr_table m_mshrs;
+   std::deque<mem_fetch *> m_miss_queue;
+   unsigned m_store_combine_cycles = 0;
++  unsigned m_store_combine_mode = 0;
+   enum mem_fetch_status m_miss_queue_status;
+   mem_fetch_interface *m_memport;
+   cache_gpu_level m_level;
+diff --git a/src/gpgpu-sim/gpu-sim.cc b/src/gpgpu-sim/gpu-sim.cc
+index 4f17cb3..038b35f 100644
+--- a/src/gpgpu-sim/gpu-sim.cc
++++ b/src/gpgpu-sim/gpu-sim.cc
+@@ -760,6 +760,11 @@ void gpgpu_sim_config::reg_options(option_parser_t opp) {
+                          &m_l1_store_combine_cycles,
+                          "Hold partial L1D write-through sectors for combining "
+                          "(cycles, 0 disables)", "0");
++  option_parser_register(
++      opp, "-gpgpu_l1_store_combine_mode", OPT_UINT32,
++      &m_l1_store_combine_mode,
++      "L1D store combine mode (0=strict, 1=same_warp, 2=+overlap, 3=+cross_pc)",
++      "0");
+   option_parser_register(opp, "-gpgpu_report_l1_store_tags", OPT_BOOL,
+                          &m_report_l1_store_tags,
+                          "Report global store sector counts by L1 line tag lookup",
+diff --git a/src/gpgpu-sim/gpu-sim.h b/src/gpgpu-sim/gpu-sim.h
+index 2ad36ef..14d5ff5 100644
+--- a/src/gpgpu-sim/gpu-sim.h
++++ b/src/gpgpu-sim/gpu-sim.h
+@@ -496,6 +496,7 @@ class gpgpu_sim_config : public power_config,
+   unsigned l2_clean_cycles() const { return m_l2_clean_cycles; }
+   unsigned l2_clean_threshold() const { return m_l2_clean_threshold; }
+   unsigned l1_store_combine_cycles() const { return m_l1_store_combine_cycles; }
++  unsigned l1_store_combine_mode() const { return m_l1_store_combine_mode; }
+   bool report_l1_store_tags() const { return m_report_l1_store_tags; }
+   bool flush_l1() const { return gpgpu_flush_l1_cache; }
+ 
+@@ -526,6 +527,7 @@ class gpgpu_sim_config : public power_config,
+   unsigned m_l2_clean_cycles = 0;
+   unsigned m_l2_clean_threshold = 33;
+   unsigned m_l1_store_combine_cycles = 0;
++  unsigned m_l1_store_combine_mode = 0;
+   bool m_report_l1_store_tags = false;
+   bool gpgpu_flush_l1_cache;
+   bool gpgpu_flush_l2_cache;
+diff --git a/src/gpgpu-sim/mem_fetch.cc b/src/gpgpu-sim/mem_fetch.cc
+index 2c2d072..58d73f3 100644
+--- a/src/gpgpu-sim/mem_fetch.cc
++++ b/src/gpgpu-sim/mem_fetch.cc
+@@ -184,25 +184,33 @@ void mem_fetch::set_status(enum mem_fetch_status status,
+   m_status_change = cycle;
+ }
+ 
+-bool mem_fetch::can_combine_store() const {
++bool mem_fetch::can_combine_store(bool allow_full_sector) const {
++  const size_t nbytes = get_access_byte_mask().count();
++  const bool sz_ok = allow_full_sector ? (nbytes <= SECTOR_SIZE)
++                                       : (nbytes < SECTOR_SIZE);
+   return get_type() == WRITE_REQUEST && get_access_type() == GLOBAL_ACC_W &&
+          get_data_size() == SECTOR_SIZE && get_access_sector_mask().count() == 1 &&
+          m_inst && !m_inst->empty() && m_inst->allow_store_combine &&
+-         !isatomic() && get_access_byte_mask().any() &&
+-         get_access_byte_mask().count() < SECTOR_SIZE;
++         !isatomic() && get_access_byte_mask().any() && sz_ok;
+ }
+ 
+-// Only merge disjoint stores from different warps at the same PC.
+-// A load, conflicting write, or different instruction terminates the group.
+-bool mem_fetch::combine_store(mem_fetch *other) {
+-  if (!other->can_combine_store() || get_addr() != other->get_addr() ||
++// Mode-gated write-through sector coalescing in the L1D miss queue.
++// Mode 0 preserves strict disjoint/diff-warp/same-PC merging.
++bool mem_fetch::combine_store(mem_fetch *other, bool allow_same_warp,
++                              bool allow_overlap) {
++  if (!other->can_combine_store(allow_overlap) ||
++      get_addr() != other->get_addr() ||
+       get_access_sector_mask() != other->get_access_sector_mask() ||
+-      get_sid() != other->get_sid() || get_streamID() != other->get_streamID() ||
+-      get_pc() != other->get_pc() ||
++      get_sid() != other->get_sid() || get_streamID() != other->get_streamID())
++    return false;
++  if (!allow_overlap &&
+       (get_access_byte_mask() & other->get_access_byte_mask()).any())
+     return false;
+-  for (auto *p = this; p; p = p->m_combined_store)
+-    if (p->get_wid() == other->get_wid()) return false;
++  if (!allow_same_warp) {
++    if (get_pc() != other->get_pc()) return false;
++    for (auto *p = this; p; p = p->m_combined_store)
++      if (p->get_wid() == other->get_wid()) return false;
++  }
+   assert(!other->m_combined_store);
+   m_access.merge_byte_mask(other->get_access_byte_mask());
+   other->m_combined_store = m_combined_store;
+diff --git a/src/gpgpu-sim/mem_fetch.h b/src/gpgpu-sim/mem_fetch.h
+index b134536..6e2af71 100644
+--- a/src/gpgpu-sim/mem_fetch.h
++++ b/src/gpgpu-sim/mem_fetch.h
+@@ -70,8 +70,9 @@ class mem_fetch {
+ 
+   void set_status(enum mem_fetch_status status, unsigned long long cycle);
+   unsigned long long status_time() const { return m_status_change; }
+-  bool can_combine_store() const;
+-  bool combine_store(mem_fetch *other);
++  bool can_combine_store(bool allow_full_sector = false) const;
++  bool combine_store(mem_fetch *other, bool allow_same_warp = false,
++                     bool allow_overlap = false);
+   mem_fetch *take_combined_store() {
+     mem_fetch *next = m_combined_store;
+     m_combined_store = nullptr;
