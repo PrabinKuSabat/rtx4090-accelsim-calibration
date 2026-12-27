@@ -17,7 +17,7 @@ Source patches, **`SM89_RTX4090`** simulator configs, automated CPU-only benchma
 |---|---|
 | [`configs/SM89_RTX4090/`](configs/SM89_RTX4090/) | `gpgpusim.config`, `trace.config`, `README.md`, memset checker, and CUDA boundary tests (`copy_boundary.cu`, `check_boundary.py`) |
 | [`patches/`](patches/) | Minimal C++ diffs for `accel-sim-framework` and `gpgpu-sim`:<br>• `accelsim_trace_f2fd.patch` — SM89 FP64 convert issue rate (`-trace_sm89_fp64_convert 1`)<br>• `gpgpusim_sc_modes.patch` — Opt-in L1D write-combining modes `0..5` (`-gpgpu_l1_store_combine_mode`, default `0` = strict original)<br>• `rtx4090-complete.patch`, `store.patch`, `sector.patch`, `signed-width.patch`, `main-staged.patch`<br>• `optional/` — `sys-load.patch`, `tag-stats.yml`, `maps.py`, `define-store-tags.yml` |
-| [`auto-bench/`](auto-bench/) | Resource-aware, CPU-only simulation harness (`autobench.py`, 90% dynamic core scaling, RAM/disk guards), 16-metric scorecard (`score_memfix.py`), counter auditor (`audit_counters.py`), patch helper (`patch_sc.py`), and fast micro-probes (`probe_m4.py`, `probe_wc.py`, `probe_mq.py`) |
+| [`auto-bench/`](auto-bench/) | Resource-aware, CPU-only simulation harness (`autobench.py`, 90% dynamic core scaling, RAM/disk guards), Accel-Sim 2.0 + extended scorecard (`score_v2.py`), legacy 16-metric scorecard (`score_memfix.py`), counter auditor (`audit_counters.py`), patch helper (`patch_sc.py`), and fast micro-probes (`probe_m4.py`, `probe_wc.py`, `probe_mq.py`) |
 | [`validation/`](validation/) | Standalone verification scripts (`verify.py`, `rtx4090.yml`, `rtx4090_mappings.py`, `scope.py`) |
 | [`results/`](results/) | Raw comparison CSVs across 16 metrics (cycles, warp insts, shared bank conflicts, L1/L2/DRAM, occupancy, Pearson `R`) |
 
@@ -46,6 +46,23 @@ flowchart LR
 | **`l2_wr_acc` MAPE (`537` krn)** | `14.33%–16.18%` *(M3)* | **`3.05%–3.31%`** | **`4.3×–5.3×` collapse!** (`R = 0.9998`, `gauss64` `+122% → +18.1%`, `l1_lat` `-0.10%`) |
 | **`dram_wr` (`n_wr_bk`)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `68%–73%`, `R = 0.9822`** | `l2_clean_cycles=1`, `threshold=38` |
 | **Exact Non-Cycle Counters** | exact | **`0.00%` `shmem_bk`, `0.02%` `warp_inst`, `0.01%` `l1_gst_acc`** | `R = 1.0000` |
+
+
+## Accel-Sim 2.0 + Extended Metrics (`OV4_MQ64_C48_39_187`, [`results/ov4_scorecard_v2.csv`](results/ov4_scorecard_v2.csv))
+
+Evaluated with `auto-bench/score_v2.py` using standard Accel-Sim 2.0 metrics (`NMAE`, `MAPE`, Pearson `R`) plus 5 stronger diagnostics: **Lin's Concordance (`CCC`)**, **Geometric Mean Fold Ratio (`GMFR`)**, **P90 tail error**, **`% within ±15%`**, and **Cross-Layer Error Cancellation (`r_cancel = +0.0452`)**.
+
+| Metric (30 Real Apps, `532` krn) | HW Total | Sim Total | NMAE | MAPE | `R` | `CCC` | `GMFR` | `≤ ±15%` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Cycles** *(29 apps excl. `pf_float`)* | `4,225,043` | `4,070,810` | **`9.66%`** | **`8.01%`** | `0.9584` | `0.9462` | **`1.009`** | **`93.8%`** |
+| **Cycles** *(all 30 incl. `pf_float`)* | `42,195,971` | `37,149,875` | `15.10%` | **`8.96%`** | **`0.9996`** | **`0.9867`** | **`1.012`** | **`90.4%`** |
+| **IPC** | `2,172` | `2,357` | `15.50%` | **`9.68%`** | `0.9767` | `0.9697` | **`0.991`** | **`89.8%`** |
+| **Warp Instructions** | `65,888,149` | `65,951,177` | **`0.99%`** | **`1.03%`** | **`0.9999`** | **`0.9999`** | `1.003` | **`98.3%`** |
+| **L1D Read Hit Rate** | `76.98%` | `75.35%` | **`0.52%`** | **`0.82%`** | **`0.9995`** | **`0.9995`** | `0.988` | **`99.0%`** |
+| **L2 Read Hit Rate** | `99.66%` | `99.50%` | **`0.01%`** | **`0.01%`** | **`0.9999`** | **`0.9999`** | **`1.000`** | **`100.0%`** |
+| **L2 Write Accesses** | `2,384,912` | `2,345,934` | **`2.23%`** | **`3.95%`** | **`0.9990`** | **`0.9988`** | `1.009` | **`91.3%`** |
+| **L2 Write Hit Rate** (`HIT+WRITE_ALLOCATED`) | `100.00%` | `100.00%` | **`0.00%`** | **`0.00%`** | **`1.0000`** | **`1.0000`** | **`1.000`** | **`100.0%`** |
+| **Shared Bank Conflicts** | `376,940` | `378,317` | **`0.37%`** | **`0.00%`** | **`1.0000`** | **`1.0000`** | **`1.000`** | **`100.0%`** |
 
 ## Applying Patches & Running the Harness
 
