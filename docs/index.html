@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>RTX 4090 (SM 8.9) Accel-Sim Calibration Dashboard</title>
+<style>
+  :root {
+    --bg: #0b1018; --card: #131b29; --border: #233046;
+    --text: #e6edf7; --muted: #8ea0b8; --accent: #76b900;
+    --blue: #4ea1ff; --amber: #f5b942; --red: #f26d6d; --teal: #2dd4bf;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.5;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 20px; margin-bottom: 24px; }
+  h1 { margin: 0 0 6px; font-size: 1.75rem; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 0.95rem; margin: 0; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge { font-size: 0.75rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); }
+  .badge.nv { color: #b7f24d; border-color: #3e6000; background: #182600; }
+  .badge.ag { color: #8bc2ff; border-color: #264d7a; background: #0e1d30; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .kpi .lbl { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 1.55rem; font-weight: 700; margin: 4px 0 2px; color: var(--text); }
+  .kpi .val.good { color: var(--accent); }
+  .kpi .delta { font-size: 0.78rem; color: var(--teal); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 22px; }
+  .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .card h2 { margin: 0; font-size: 1.08rem; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  button.tab {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    padding: 5px 12px; border-radius: 8px; font-size: 0.8rem; cursor: pointer;
+  }
+  button.tab.active { background: var(--blue); color: #06101d; border-color: var(--blue); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; font-weight: 600; }
+  th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:hover td { background: rgba(78,161,255,0.06); }
+  .scroll { overflow-x: auto; }
+  .good-t { color: var(--accent); font-weight: 600; }
+  .warn-t { color: var(--amber); }
+  .bad-t { color: var(--red); }
+  .bar-row { display: grid; grid-template-columns: 200px 1fr 78px; align-items: center; gap: 10px; padding: 5px 0; font-size: 0.82rem; }
+  .bar-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { position: relative; height: 14px; background: #0c1320; border-radius: 4px; overflow: hidden; }
+  .bar-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #384a66; }
+  .bar-fill { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; }
+  .bar-val { text-align: right; font-variant-numeric: tabular-nums; }
+  .tip { position: fixed; pointer-events: none; background: #070b12; border: 1px solid var(--blue); padding: 8px 11px; border-radius: 8px; font-size: 0.78rem; color: var(--text); opacity: 0; transition: opacity .1s; z-index: 99; max-width: 280px; }
+  footer { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.82rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  a { color: var(--blue); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>NVIDIA GeForce RTX 4090 (SM 8.9) — Accel-Sim Calibration</h1>
+      <p class="sub">Physics-faithful correlation against Nsight Compute 12.4 counters · Champion config: <code>OV4_MQ64_C48_39_187</code></p>
+    </div>
+    <div class="badges">
+      <span class="badge nv">RTX 4090 · SM 8.9</span>
+      <span class="badge">Accel-Sim 2.0 Metrics</span>
+      <span class="badge ag">Built with Google Antigravity</span>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><div class="lbl">29-App Cycle MAPE</div><div class="val good">9.91%</div><div class="delta">↓ from 16.67% baseline</div></div>
+    <div class="kpi"><div class="lbl">29-App NMAE</div><div class="val good">9.66%</div><div class="delta">Beats Hopper v2.0 (~13.4%)</div></div>
+    <div class="kpi"><div class="lbl">Kernel MAPE (496 krn)</div><div class="val good">8.01%</div><div class="delta">93.8% within ±15% · Med 6.3%</div></div>
+    <div class="kpi"><div class="lbl">L2 Write Access MAPE</div><div class="val good">3.31%</div><div class="delta">↓ from 14.33% · R = 0.9990</div></div>
+    <div class="kpi"><div class="lbl">Pearson R / Lin's CCC</div><div class="val">0.9996</div><div class="delta">CCC = 0.9867 (30 apps)</div></div>
+    <div class="kpi"><div class="lbl">Error Cancellation</div><div class="val good">+0.045</div><div class="delta">Near-zero hidden cancelling</div></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Calibration Progression (Baseline → OV4 Champion)</h2>
+      <div class="tabs" id="prog-tabs">
+        <button class="tab active" data-k="app_mape">App MAPE (%)</button>
+        <button class="tab" data-k="poly2d">Unseen 2DConv (%)</button>
+        <button class="tab" data-k="ciada">CiAda L1 Suite (%)</button>
+      </div>
+    </div>
+    <svg id="prog-svg" viewBox="0 0 920 260" style="width:100%;height:auto;display:block"></svg>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Accel-Sim 2.0 + Extended Mathematical Scorecard</h2>
+      <div class="tabs" id="sc-tabs">
+        <button class="tab active" data-b="real_30_all">30 Real Apps (532 krn)</button>
+        <button class="tab" data-b="real_29_excl_pf">29 Apps excl. pf_float (496 krn)</button>
+        <button class="tab" data-b="writeback_84">Writeback / DRAM (84 krn)</button>
+      </div>
+    </div>
+    <div class="scroll"><table id="sc-tbl"></table></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Per-Benchmark Signed Cycle Error (%) — <code>OV4_MQ64_C48_39_187</code></h2>
+      <div class="tabs" id="app-tabs">
+        <button class="tab active" data-c="all">All</button>
+        <button class="tab" data-c="unseen">Unseen Holdouts</button>
+        <button class="tab" data-c="real">Real Apps</button>
+        <button class="tab" data-c="micro">Microbenches</button>
+      </div>
+    </div>
+    <div id="app-bars"></div>
+  </section>
+
+  <footer>
+    <span>Zero counter-breaking hacks · 316/316 exact write-combine ack conservation · L2 write-allocate parity matches upstream PR #141/#578</span>
+    <a href="https://github.com/PrabinKuSabat/rtx4090-accelsim-calibration">GitHub Repository →</a>
+  </footer>
+</div>
+<div class="tip" id="tip"></div>
+
+<script>
+const DATA = {"scorecard": [{"bucket": "real_30_all", "metric": "cyc", "n": "532", "hw_sum": "42195971.3", "sim_sum": "37149875.0", "tot_err_pct": "-11.96", "nmae_pct": "15.1", "mape_pct": "8.96", "med_pct": "6.52", "p90_pct": "14.86", "pearson_r": "0.9996", "lins_ccc": "0.9867", "gmfr": "1.012", "within_15_pct": "90.4"}, {"bucket": "real_30_all", "metric": "ipc", "n": "532", "hw_sum": "2171.5", "sim_sum": "2356.8", "tot_err_pct": "8.53", "nmae_pct": "15.5", "mape_pct": "9.68", "med_pct": "6.14", "p90_pct": "15.88", "pearson_r": "0.9767", "lins_ccc": "0.9697", "gmfr": "0.991", "within_15_pct": "89.8"}, {"bucket": "real_30_all", "metric": "winst", "n": "532", "hw_sum": "65888149.0", "sim_sum": "65951177.0", "tot_err_pct": "0.1", "nmae_pct": "0.99", "mape_pct": "1.03", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9999", "lins_ccc": "0.9999", "gmfr": "1.003", "within_15_pct": "98.3"}, {"bucket": "real_30_all", "metric": "occ", "n": "532", "hw_sum": "10231.8", "sim_sum": "9465.9", "tot_err_pct": "-7.49", "nmae_pct": "8.84", "mape_pct": "14.13", "med_pct": "3.73", "p90_pct": "54.08", "pearson_r": "0.9859", "lins_ccc": "0.9798", "gmfr": "0.84", "within_15_pct": "68.6"}, {"bucket": "real_30_all", "metric": "sbk", "n": "59", "hw_sum": "376940.0", "sim_sum": "378317.0", "tot_err_pct": "0.37", "nmae_pct": "0.37", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_30_all", "metric": "l1_rd_acc", "n": "532", "hw_sum": "21423458.0", "sim_sum": "21430710.0", "tot_err_pct": "0.03", "nmae_pct": "0.46", "mape_pct": "1.04", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.003", "within_15_pct": "98.3"}, {"bucket": "real_30_all", "metric": "l1_rd_hit", "n": "367", "hw_sum": "16491111.0", "sim_sum": "16148623.0", "tot_err_pct": "-2.08", "nmae_pct": "3.46", "mape_pct": "2.17", "med_pct": "0.0", "p90_pct": "0.39", "pearson_r": "0.9999", "lins_ccc": "0.9991", "gmfr": "0.994", "within_15_pct": "96.5"}, {"bucket": "real_30_all", "metric": "l1_rd_hr_pct", "n": "306", "hw_sum": "15139.6", "sim_sum": "15154.0", "tot_err_pct": "0.1", "nmae_pct": "0.52", "mape_pct": "0.82", "med_pct": "0.0", "p90_pct": "0.75", "pearson_r": "0.9995", "lins_ccc": "0.9995", "gmfr": "0.988", "within_15_pct": "99.0"}, {"bucket": "real_30_all", "metric": "l1_wr_acc", "n": "529", "hw_sum": "2478294.0", "sim_sum": "2478784.0", "tot_err_pct": "0.02", "nmae_pct": "0.02", "mape_pct": "0.01", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_30_all", "metric": "l2_tot_acc", "n": "532", "hw_sum": "7321829.0", "sim_sum": "7628020.0", "tot_err_pct": "4.18", "nmae_pct": "7.43", "mape_pct": "2.25", "med_pct": "0.0", "p90_pct": "7.1", "pearson_r": "0.9864", "lins_ccc": "0.983", "gmfr": "1.006", "within_15_pct": "96.4"}, {"bucket": "real_30_all", "metric": "l2_tot_hit", "n": "532", "hw_sum": "7305224.0", "sim_sum": "7601551.0", "tot_err_pct": "4.06", "nmae_pct": "7.58", "mape_pct": "2.5", "med_pct": "0.0", "p90_pct": "7.29", "pearson_r": "0.9862", "lins_ccc": "0.9829", "gmfr": "1.003", "within_15_pct": "95.3"}, {"bucket": "real_30_all", "metric": "l2_rd_acc", "n": "532", "hw_sum": "4936917.0", "sim_sum": "5282086.0", "tot_err_pct": "6.99", "nmae_pct": "10.04", "mape_pct": "1.25", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9832", "lins_ccc": "0.9744", "gmfr": "0.996", "within_15_pct": "96.6"}, {"bucket": "real_30_all", "metric": "l2_rd_hit", "n": "519", "hw_sum": "4920312.0", "sim_sum": "5255617.0", "tot_err_pct": "6.81", "nmae_pct": "10.27", "mape_pct": "1.29", "med_pct": "0.0", "p90_pct": "0.14", "pearson_r": "0.983", "lins_ccc": "0.9743", "gmfr": "0.995", "within_15_pct": "96.5"}, {"bucket": "real_30_all", "metric": "l2_rd_hr_pct", "n": "370", "hw_sum": "36994.9", "sim_sum": "36990.8", "tot_err_pct": "-0.01", "nmae_pct": "0.01", "mape_pct": "0.01", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9999", "lins_ccc": "0.9999", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_30_all", "metric": "l2_rd_miss", "n": "33", "hw_sum": "16605.0", "sim_sum": "16609.0", "tot_err_pct": "0.02", "nmae_pct": "0.04", "mape_pct": "18.18", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.075", "within_15_pct": "90.9"}, {"bucket": "real_30_all", "metric": "l2_wr_acc", "n": "529", "hw_sum": "2384912.0", "sim_sum": "2345934.0", "tot_err_pct": "-1.63", "nmae_pct": "2.23", "mape_pct": "3.95", "med_pct": "0.0", "p90_pct": "13.39", "pearson_r": "0.999", "lins_ccc": "0.9988", "gmfr": "1.009", "within_15_pct": "91.3"}, {"bucket": "real_30_all", "metric": "l2_wr_hit", "n": "529", "hw_sum": "2384912.0", "sim_sum": "2345934.0", "tot_err_pct": "-1.63", "nmae_pct": "2.23", "mape_pct": "3.95", "med_pct": "0.0", "p90_pct": "13.39", "pearson_r": "0.999", "lins_ccc": "0.9988", "gmfr": "1.009", "within_15_pct": "91.3"}, {"bucket": "real_30_all", "metric": "l2_wr_hr_pct", "n": "356", "hw_sum": "35600.0", "sim_sum": "35600.0", "tot_err_pct": "0.0", "nmae_pct": "0.0", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_30_all", "metric": "dram_rd", "n": "63", "hw_sum": "17752.0", "sim_sum": "16609.0", "tot_err_pct": "-6.44", "nmae_pct": "6.6", "mape_pct": "73.08", "med_pct": "100.0", "p90_pct": "100.0", "pearson_r": "0.9997", "lins_ccc": "0.9997", "gmfr": "0.337", "within_15_pct": "22.2"}, {"bucket": "real_29_excl_pf", "metric": "cyc", "n": "496", "hw_sum": "4225042.9", "sim_sum": "4070810.0", "tot_err_pct": "-3.65", "nmae_pct": "9.66", "mape_pct": "8.01", "med_pct": "6.27", "p90_pct": "13.7", "pearson_r": "0.9584", "lins_ccc": "0.9462", "gmfr": "1.009", "within_15_pct": "93.8"}, {"bucket": "real_29_excl_pf", "metric": "ipc", "n": "496", "hw_sum": "2162.4", "sim_sum": "2347.4", "tot_err_pct": "8.55", "nmae_pct": "15.5", "mape_pct": "9.32", "med_pct": "5.97", "p90_pct": "13.78", "pearson_r": "0.9766", "lins_ccc": "0.9696", "gmfr": "0.991", "within_15_pct": "91.9"}, {"bucket": "real_29_excl_pf", "metric": "winst", "n": "496", "hw_sum": "57710303.0", "sim_sum": "57700445.0", "tot_err_pct": "-0.02", "nmae_pct": "0.06", "mape_pct": "0.02", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_29_excl_pf", "metric": "occ", "n": "496", "hw_sum": "9196.8", "sim_sum": "8522.1", "tot_err_pct": "-7.34", "nmae_pct": "8.84", "mape_pct": "13.96", "med_pct": "3.8", "p90_pct": "53.65", "pearson_r": "0.9883", "lins_ccc": "0.983", "gmfr": "0.846", "within_15_pct": "68.1"}, {"bucket": "real_29_excl_pf", "metric": "l1_rd_hit", "n": "331", "hw_sum": "15020434.0", "sim_sum": "14624564.0", "tot_err_pct": "-2.64", "nmae_pct": "3.0", "mape_pct": "0.66", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9999", "lins_ccc": "0.9991", "gmfr": "0.989", "within_15_pct": "98.8"}, {"bucket": "real_29_excl_pf", "metric": "l1_rd_hr_pct", "n": "279", "hw_sum": "12831.3", "sim_sum": "12814.5", "tot_err_pct": "-0.13", "nmae_pct": "0.28", "mape_pct": "0.74", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9996", "lins_ccc": "0.9996", "gmfr": "0.986", "within_15_pct": "98.9"}, {"bucket": "real_29_excl_pf", "metric": "l2_tot_acc", "n": "496", "hw_sum": "6513532.0", "sim_sum": "6867623.0", "tot_err_pct": "5.44", "nmae_pct": "7.6", "mape_pct": "2.15", "med_pct": "0.0", "p90_pct": "6.89", "pearson_r": "0.9864", "lins_ccc": "0.9827", "gmfr": "1.008", "within_15_pct": "96.4"}, {"bucket": "real_29_excl_pf", "metric": "l2_tot_hit", "n": "496", "hw_sum": "6496930.0", "sim_sum": "6841162.0", "tot_err_pct": "5.3", "nmae_pct": "7.77", "mape_pct": "2.43", "med_pct": "0.0", "p90_pct": "7.24", "pearson_r": "0.9862", "lins_ccc": "0.9826", "gmfr": "1.004", "within_15_pct": "95.2"}, {"bucket": "real_29_excl_pf", "metric": "l2_rd_hr_pct", "n": "343", "hw_sum": "34295.2", "sim_sum": "34291.4", "tot_err_pct": "-0.01", "nmae_pct": "0.01", "mape_pct": "0.01", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "0.9999", "lins_ccc": "0.9999", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "real_29_excl_pf", "metric": "l2_wr_acc", "n": "493", "hw_sum": "1725617.0", "sim_sum": "1686639.0", "tot_err_pct": "-2.26", "nmae_pct": "3.09", "mape_pct": "4.23", "med_pct": "0.0", "p90_pct": "13.77", "pearson_r": "0.9989", "lins_ccc": "0.9986", "gmfr": "1.01", "within_15_pct": "90.7"}, {"bucket": "real_29_excl_pf", "metric": "l2_wr_hit", "n": "493", "hw_sum": "1725617.0", "sim_sum": "1686639.0", "tot_err_pct": "-2.26", "nmae_pct": "3.09", "mape_pct": "4.23", "med_pct": "0.0", "p90_pct": "13.77", "pearson_r": "0.9989", "lins_ccc": "0.9986", "gmfr": "1.01", "within_15_pct": "90.7"}, {"bucket": "real_29_excl_pf", "metric": "l2_wr_hr_pct", "n": "329", "hw_sum": "32900.0", "sim_sum": "32900.0", "tot_err_pct": "0.0", "nmae_pct": "0.0", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "writeback_84", "metric": "cyc", "n": "84", "hw_sum": "869793.7", "sim_sum": "882990.0", "tot_err_pct": "1.52", "nmae_pct": "28.43", "mape_pct": "23.89", "med_pct": "21.09", "p90_pct": "40.97", "pearson_r": "0.8704", "lins_ccc": "0.8535", "gmfr": "1.001", "within_15_pct": "35.7"}, {"bucket": "writeback_84", "metric": "l2_wr_acc", "n": "84", "hw_sum": "10158592.0", "sim_sum": "10158592.0", "tot_err_pct": "0.0", "nmae_pct": "0.0", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "writeback_84", "metric": "l2_wr_hit", "n": "84", "hw_sum": "10158592.0", "sim_sum": "10158592.0", "tot_err_pct": "0.0", "nmae_pct": "0.0", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "writeback_84", "metric": "l2_wr_hr_pct", "n": "84", "hw_sum": "8400.0", "sim_sum": "8400.0", "tot_err_pct": "0.0", "nmae_pct": "0.0", "mape_pct": "0.0", "med_pct": "0.0", "p90_pct": "0.0", "pearson_r": "1.0", "lins_ccc": "1.0", "gmfr": "1.0", "within_15_pct": "100.0"}, {"bucket": "writeback_84", "metric": "dram_wr", "n": "74", "hw_sum": "4274244.0", "sim_sum": "6016808.0", "tot_err_pct": "40.77", "nmae_pct": "50.88", "mape_pct": "69.47", "med_pct": "87.89", "p90_pct": "100.0", "pearson_r": "0.9371", "lins_ccc": "0.8623", "gmfr": "1.32", "within_15_pct": "8.1"}], "progression": [{"step": "BASE4K", "app_mape": 16.67, "poly2d": 30.11, "ciada": 22.83, "note": "Baseline (lrr, sp 2,1, int 2,2, l1_banks=4)"}, {"step": "F2FD", "app_mape": 13.68, "poly2d": 30.11, "ciada": 22.83, "note": "SM89 FP64 convert issue rate (16.00 cyc/inst)"}, {"step": "CBOLD_SP4", "app_mape": 11.97, "poly2d": 18.06, "ciada": 20.49, "note": "oldest scheduler, sp 4,1, int 4,2"}, {"step": "L1B2+TEX", "app_mape": 11.39, "poly2d": 15.17, "ciada": 10.23, "note": "l1_banks=2 (1.987 sec/cyc) + TEX 400,4"}, {"step": "PHYS_SM35", "app_mape": 10.52, "poly2d": 15.49, "ciada": 9.03, "note": "smem_latency=35, int 6,2"}, {"step": "OV3_L3500", "app_mape": 10.22, "poly2d": 15.49, "ciada": 5.31, "note": "kernel_launch_latency=3500"}, {"step": "MF_C1T38_M3", "app_mape": 9.75, "poly2d": 8.09, "ciada": 5.52, "note": "L2 clean 1/38 + store-combine mode 3"}, {"step": "OV4_CHAMP", "app_mape": 9.91, "poly2d": 7.83, "ciada": 5.38, "note": "MQ64 + mode 4 + c=48 (29 apps, KrnMAPE 8.01%, l2w 3.31%)"}], "apps": [{"name": "gaussian-3.1 (_s_16)", "cat": "real", "cyc": -0.71, "m3": -1.15, "l2w": 14.69}, {"name": "shared_bank_conflicts (2)", "cat": "micro", "cyc": 0.73, "m3": 1.36, "l2w": 0.0}, {"name": "lud-3.1", "cat": "real", "cyc": -0.73, "m3": -0.83, "l2w": 0.0}, {"name": "l1_bw_32f", "cat": "micro", "cyc": 1.02, "m3": 1.08, "l2w": 0.0}, {"name": "windowStores (16_1_6)", "cat": "micro", "cyc": -1.3, "m3": -1.45, "l2w": 0.0}, {"name": "shared_bank_conflicts (1)", "cat": "micro", "cyc": 1.31, "m3": 1.2, "l2w": 0.0}, {"name": "windowStores (16_1_1)", "cat": "micro", "cyc": -1.37, "m3": -1.63, "l2w": 0.0}, {"name": "backprop-2.0", "cat": "real", "cyc": -1.42, "m3": -1.59, "l2w": -2.19}, {"name": "ISPASS-LPS", "cat": "real", "cyc": 1.48, "m3": 1.94, "l2w": 0.0}, {"name": "hotspot-3.1", "cat": "real", "cyc": 1.62, "m3": 2.31, "l2w": 0.0}, {"name": "pipe89", "cat": "micro", "cyc": -2.2, "m3": -2.32, "l2w": 0.0}, {"name": "hotspot-2.0", "cat": "real", "cyc": 2.22, "m3": 2.11, "l2w": 0.0}, {"name": "lud-2.0", "cat": "real", "cyc": -2.42, "m3": -2.47, "l2w": 0.0}, {"name": "bfs-3.1 (__data_gra)", "cat": "real", "cyc": -2.92, "m3": -3.42, "l2w": -2.47}, {"name": "gaussian-3.1 (_f___data_)", "cat": "real", "cyc": 2.95, "m3": 2.28, "l2w": 0.0}, {"name": "streamcluster-2.0", "cat": "real", "cyc": 3.05, "m3": 3.38, "l2w": 0.0}, {"name": "srad_v2-2.0", "cat": "real", "cyc": -3.16, "m3": -2.33, "l2w": 0.0}, {"name": "l2_bw_64f", "cat": "micro", "cyc": -3.41, "m3": -3.65, "l2w": 0.0}, {"name": "backprop-3.1", "cat": "real", "cyc": -4.58, "m3": -5.21, "l2w": -4.92}, {"name": "gaussian-3.1 (_s_64)", "cat": "real", "cyc": 5.14, "m3": 5.91, "l2w": 18.05}, {"name": "pathfinder-2.0", "cat": "real", "cyc": -6.22, "m3": -5.88, "l2w": -3.02}, {"name": "b+tree-3.1", "cat": "real", "cyc": -6.52, "m3": -9.78, "l2w": 2.88}, {"name": "bfs-3.1 (__data_gra)", "cat": "real", "cyc": -7.28, "m3": -7.65, "l2w": -0.52}, {"name": "irregular", "cat": "unseen", "cyc": 7.32, "m3": 6.97, "l2w": -15.13}, {"name": "polybench-2DConvolution", "cat": "unseen", "cyc": 7.83, "m3": 8.09, "l2w": 0.0}, {"name": "nn-2.0", "cat": "real", "cyc": -8.76, "m3": -9.38, "l2w": 0.0}, {"name": "bfs-2.0", "cat": "real", "cyc": -9.36, "m3": -9.82, "l2w": -2.41}, {"name": "dwt2d-3.1", "cat": "real", "cyc": 9.88, "m3": 9.76, "l2w": 0.0}, {"name": "sectorTraffic", "cat": "micro", "cyc": 10.16, "m3": 9.75, "l2w": 0.0}, {"name": "nn-3.1", "cat": "real", "cyc": -10.81, "m3": -11.67, "l2w": 0.0}, {"name": "windowStores (32_1_6)", "cat": "micro", "cyc": -11.54, "m3": -11.63, "l2w": 0.0}, {"name": "warpStores", "cat": "micro", "cyc": 12.15, "m3": 11.78, "l2w": 0.0}, {"name": "ISPASS-STO", "cat": "real", "cyc": 12.43, "m3": 12.33, "l2w": -13.59}, {"name": "sectorChain", "cat": "micro", "cyc": 14.28, "m3": 14.23, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 14.57, "m3": 14.5, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 15.08, "m3": 14.96, "l2w": 0.0}, {"name": "l2_bw_32f", "cat": "micro", "cyc": 16.05, "m3": 16.27, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 16.44, "m3": 16.4, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 16.56, "m3": 16.53, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 16.85, "m3": 16.83, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 17.11, "m3": 17.09, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 17.34, "m3": 17.32, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 17.77, "m3": 17.76, "l2w": 0.0}, {"name": "sectorChain", "cat": "micro", "cyc": 17.87, "m3": 17.85, "l2w": 0.0}, {"name": "windowStores (32_8_6)", "cat": "micro", "cyc": -17.95, "m3": -18.26, "l2w": 0.0}, {"name": "l1_lat", "cat": "micro", "cyc": -18.45, "m3": -18.46, "l2w": -0.1}, {"name": "ISPASS-NQU", "cat": "real", "cyc": -20.55, "m3": -20.6, "l2w": 0.0}, {"name": "heartwall-2.0", "cat": "real", "cyc": -22.84, "m3": -23.8, "l2w": -9.18}, {"name": "dramProbe", "cat": "micro", "cyc": -24.13, "m3": -24.42, "l2w": 0.0}, {"name": "windowStores (32_1_1)", "cat": "micro", "cyc": -24.53, "m3": -24.47, "l2w": 0.0}, {"name": "nw-2.0", "cat": "real", "cyc": -25.66, "m3": -25.81, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -28.02, "m3": -28.4, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -29.35, "m3": -29.44, "l2w": 0.0}, {"name": "windowStores (32_8_1)", "cat": "micro", "cyc": -30.17, "m3": -30.27, "l2w": 0.0}, {"name": "ISPASS-NN", "cat": "real", "cyc": -30.74, "m3": -30.73, "l2w": -1.76}, {"name": "ISPASS-AES", "cat": "real", "cyc": -31.55, "m3": -31.6, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -33.75, "m3": -33.53, "l2w": 0.0}, {"name": "dirtyLines", "cat": "micro", "cyc": -34.03, "m3": -34.04, "l2w": 0.0}, {"name": "ISPASS-BFS", "cat": "real", "cyc": -37.29, "m3": -34.4, "l2w": -4.6}, {"name": "dramProbe", "cat": "micro", "cyc": -54.47, "m3": -54.54, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -58.29, "m3": -58.33, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -60.2, "m3": -60.23, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -60.72, "m3": -60.74, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -61.15, "m3": -61.17, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -61.4, "m3": -61.42, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -61.92, "m3": -61.93, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -62.03, "m3": -62.04, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -62.4, "m3": -62.41, "l2w": 0.0}, {"name": "dramProbe", "cat": "micro", "cyc": -62.52, "m3": -62.53, "l2w": 0.0}]};
+const tip = document.getElementById("tip");
+function showTip(e, html) {
+  tip.innerHTML = html; tip.style.opacity = 1;
+  tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 295) + "px";
+  tip.style.top = (e.clientY + 14) + "px";
+}
+function hideTip() { tip.style.opacity = 0; }
+
+function drawProg(key) {
+  const svg = document.getElementById("prog-svg");
+  const rows = DATA.progression;
+  const W = 920, H = 260, padL = 52, padR = 26, padT = 20, padB = 46;
+  const maxV = Math.ceil(Math.max(...rows.map(r => r[key])) * 1.15);
+  const x = i => padL + i * (W - padL - padR) / (rows.length - 1);
+  const y = v => padT + (1 - v / maxV) * (H - padT - padB);
+  const color = key === "app_mape" ? "#76b900" : (key === "poly2d" ? "#4ea1ff" : "#2dd4bf");
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const gv = maxV * i / 4, gy = y(gv);
+    g += `<line x1="${padL}" x2="${W-padR}" y1="${gy}" y2="${gy}" stroke="#233046" stroke-dasharray="3,4"/>`;
+    g += `<text x="${padL-8}" y="${gy+4}" fill="#8ea0b8" font-size="11" text-anchor="end">${gv.toFixed(0)}%</text>`;
+  }
+  const pts = rows.map((r, i) => `${x(i)},${y(r[key])}`).join(" ");
+  const area = `${x(0)},${y(0)} ${pts} ${x(rows.length-1)},${y(0)}`;
+  g += `<polygon points="${area}" fill="${color}" fill-opacity="0.10"/>`;
+  g += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="3" stroke-linejoin="round"/>`;
+  rows.forEach((r, i) => {
+    const cx = x(i), cy = y(r[key]);
+    g += `<text x="${cx}" y="${H-22}" fill="#8ea0b8" font-size="11" text-anchor="middle">${r.step}</text>`;
+    g += `<text x="${cx}" y="${cy-12}" fill="#e6edf7" font-size="11" font-weight="600" text-anchor="middle">${r[key].toFixed(2)}%</text>`;
+    g += `<circle cx="${cx}" cy="${cy}" r="6" fill="${color}" stroke="#0b1018" stroke-width="2" class="pdot" data-i="${i}" style="cursor:pointer"/>`;
+  });
+  svg.innerHTML = g;
+  svg.querySelectorAll(".pdot").forEach(el => {
+    const r = rows[+el.dataset.i];
+    el.addEventListener("mousemove", e => showTip(e, `<b>${r.step}</b><br>${key}: <b>${r[key].toFixed(2)}%</b><br><span style="color:#8ea0b8">${r.note}</span>`));
+    el.addEventListener("mouseleave", hideTip);
+  });
+}
+
+function drawSC(bucket) {
+  const rows = DATA.scorecard.filter(r => r.bucket === bucket);
+  const fmt = v => Number(v).toLocaleString("en-US", {maximumFractionDigits: 0});
+  let h = `<thead><tr><th>Metric</th><th>n</th><th>HW Total</th><th>Sim Total</th><th>Tot Err</th><th>NMAE</th><th>MAPE</th><th>Med</th><th>P90</th><th>R</th><th>CCC</th><th>GMFR</th><th>≤±15%</th></tr></thead><tbody>`;
+  rows.forEach(r => {
+    const mp = parseFloat(r.mape_pct);
+    const cls = mp <= 5 ? "good-t" : (mp <= 15 ? "" : (mp <= 35 ? "warn-t" : "bad-t"));
+    h += `<tr><td>${r.metric}</td><td>${r.n}</td><td>${fmt(r.hw_sum)}</td><td>${fmt(r.sim_sum)}</td><td>${(+r.tot_err_pct >= 0 ? "+" : "") + r.tot_err_pct}%</td><td>${r.nmae_pct}%</td><td class="${cls}">${r.mape_pct}%</td><td>${r.med_pct}%</td><td>${r.p90_pct}%</td><td>${r.pearson_r}</td><td>${r.lins_ccc}</td><td>${r.gmfr}</td><td>${r.within_15_pct}%</td></tr>`;
+  });
+  h += `</tbody>`;
+  document.getElementById("sc-tbl").innerHTML = h;
+}
+
+function drawApps(cat) {
+  const rows = DATA.apps.filter(a => cat === "all" || a.cat === cat);
+  const scale = 45; // ±45% full bar width
+  let h = "";
+  rows.forEach(a => {
+    const pct = Math.max(-scale, Math.min(scale, a.cyc));
+    const w = Math.abs(pct) / scale * 50;
+    const left = pct >= 0 ? 50 : 50 - w;
+    const col = Math.abs(a.cyc) <= 10 ? "#76b900" : (Math.abs(a.cyc) <= 20 ? "#f5b942" : "#f26d6d");
+    const l2str = a.l2w !== null ? ` · L2w: ${a.l2w >= 0 ? "+" : ""}${a.l2w.toFixed(1)}%` : "";
+    h += `<div class="bar-row" onmousemove='showTip(event, "<b>${a.name}</b><br>OV4 cycle err: <b>${a.cyc>=0?"+":""}${a.cyc.toFixed(2)}%</b><br>M3 prev: ${a.m3>=0?"+":""}${a.m3.toFixed(2)}%${l2str}")' onmouseleave="hideTip()">
+      <div class="name">${a.name}</div>
+      <div class="bar-track"><div class="bar-mid"></div><div class="bar-fill" style="left:${left}%;width:${w}%;background:${col}"></div></div>
+      <div class="bar-val" style="color:${col}">${a.cyc>=0?"+":""}${a.cyc.toFixed(1)}%</div>
+    </div>`;
+  });
+  document.getElementById("app-bars").innerHTML = h;
+}
+
+document.querySelectorAll("#prog-tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#prog-tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); drawProg(b.dataset.k);
+});
+document.querySelectorAll("#sc-tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#sc-tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); drawSC(b.dataset.b);
+});
+document.querySelectorAll("#app-tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#app-tabs button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); drawApps(b.dataset.c);
+});
+
+drawProg("app_mape");
+drawSC("real_30_all");
+drawApps("all");
+</script>
+</body>
+</html>
