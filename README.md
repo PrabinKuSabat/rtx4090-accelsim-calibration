@@ -48,21 +48,23 @@ flowchart LR
 | **Exact Non-Cycle Counters** | exact | **`0.00%` `shmem_bk`, `0.02%` `warp_inst`, `0.01%` `l1_gst_acc`** | `R = 1.0000` |
 
 
-## Accel-Sim 2.0 + Extended Metrics (`OV4_MQ64_C48_39_187`, [`results/ov4_scorecard_v2.csv`](results/ov4_scorecard_v2.csv))
+## Accel-Sim 2.0 + Extended Metrics — Latest Champion `V5_M4_CCD4_C1T38` ([`results/v5_scorecard_v2.csv`](results/v5_scorecard_v2.csv))
 
-Evaluated with `auto-bench/score_v2.py` using standard Accel-Sim 2.0 metrics (`NMAE`, `MAPE`, Pearson `R`) plus 5 stronger diagnostics: **Lin's Concordance (`CCC`)**, **Geometric Mean Fold Ratio (`GMFR`)**, **P90 tail error**, **`% within ±15%`**, and **Cross-Layer Error Cancellation (`r_cancel = +0.0452`)**.
+Promoted after full `75`-target validation (`166/168` OK, including full `particlefilter_float-rodinia-3.1` across all 36 kernels) using **`-trace_sm89_fp64_conv_mode 4`** (routing `F2F`, `F2I.F64`, `I2F.F64`, `FRND.F64`, `MUFU.RCP64H`, and `MUFU.RSQ64H` to the SM 8.9 DP pipe) alongside `MQ64_C48` (64-entry L1 miss queue, 48-cycle store-combine mode 4) and `C1_T38` (L2 cleaner 1 cyc/sector above 38% dirty lines).
 
-| Metric (30 Real Apps, `532` krn) | HW Total | Sim Total | NMAE | MAPE | `R` | `CCC` | `GMFR` | `≤ ±15%` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Cycles** *(29 apps excl. `pf_float`)* | `4,225,043` | `4,070,810` | **`9.66%`** | **`8.01%`** | `0.9584` | `0.9462` | **`1.009`** | **`93.8%`** |
-| **Cycles** *(all 30 incl. `pf_float`)* | `42,195,971` | `37,149,875` | `15.10%` | **`8.96%`** | **`0.9996`** | **`0.9867`** | **`1.012`** | **`90.4%`** |
-| **IPC** | `2,172` | `2,357` | `15.50%` | **`9.68%`** | `0.9767` | `0.9697` | **`0.991`** | **`89.8%`** |
-| **Warp Instructions** | `65,888,149` | `65,951,177` | **`0.99%`** | **`1.03%`** | **`0.9999`** | **`0.9999`** | `1.003` | **`98.3%`** |
-| **L1D Read Hit Rate** | `76.98%` | `75.35%` | **`0.52%`** | **`0.82%`** | **`0.9995`** | **`0.9995`** | `0.988` | **`99.0%`** |
-| **L2 Read Hit Rate** | `99.66%` | `99.50%` | **`0.01%`** | **`0.01%`** | **`0.9999`** | **`0.9999`** | **`1.000`** | **`100.0%`** |
-| **L2 Write Accesses** | `2,384,912` | `2,345,934` | **`2.23%`** | **`3.95%`** | **`0.9990`** | **`0.9988`** | `1.009` | **`91.3%`** |
-| **L2 Write Hit Rate** (`HIT+WRITE_ALLOCATED`) | `100.00%` | `100.00%` | **`0.00%`** | **`0.00%`** | **`1.0000`** | **`1.0000`** | **`1.000`** | **`100.0%`** |
-| **Shared Bank Conflicts** | `376,940` | `378,317` | **`0.37%`** | **`0.00%`** | **`1.0000`** | **`1.0000`** | **`1.000`** | **`100.0%`** |
+| Bucket | Metric | n | OV4 Total Err | **V5 Total Err** | OV4 NMAE | **V5 NMAE** | **V5 MAPE** | **V5 P90** | **V5 `R`** | **V5 `CCC`** | **V5 `≤ ±15%`** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`real_30_all`** | **Cycles** *(incl. `pf_float`)* | `532` | `-11.96%` | **`-5.45%`** | `15.10%` | **`8.65%`** | **`8.89%`** | **`14.56%`** | **`0.9997`** | **`0.9970`** | **`91.2%`** |
+| `real_30_all` | **Warp Instructions** | `532` | `+0.10%` | `+0.10%` | `0.99%` | `0.99%` | `1.03%` | `0.00%` | `0.9999` | `0.9999` | `98.3%` |
+| `real_30_all` | **Occupancy** | `532` | `-7.49%` | `-7.52%` | `8.84%` | `8.87%` | `14.18%` | `54.06%` | `0.9857` | `0.9794` | `68.6%` |
+| `real_30_all` | **Shared Bank Conflicts** | `59` | `+0.37%` | **`0.00%`** | `0.37%` | **`0.00%`** | **`0.00%`** | **`0.00%`** | **`1.0000`** | **`1.0000`** | **`100.0%`** |
+| `real_30_all` | **L2 Total Accesses** | `532` | `+4.18%` | `+4.18%` | `7.43%` | **`7.42%`** | `2.25%` | **`6.89%`** | `0.9864` | `0.9830` | `96.4%` |
+| `real_30_all` | **DRAM Read Sectors** | `63` | `-6.44%` | `-6.45%` | `6.60%` | **`6.59%`** | `73.08%` | `100.00%` | **`0.9998`** | `0.9997` | `22.2%` |
+| **`real_29_excl_pf`** | **Cycles** *(excl. `pf_float`)* | `496` | `-3.65%` | **`-3.64%`** | `9.66%` | **`9.66%`** | `8.01%` | **`13.60%`** | `0.9584` | `0.9462` | **`93.8%`** |
+| `writeback_84` | **Cycles** | `84` | `+1.52%` | `+1.52%` | `28.43%` | `28.43%` | `23.89%` | `39.78%` | `0.8704` | `0.8535` | `35.7%` |
+| `writeback_84` | **DRAM Write Sectors** | `74` | `+40.77%` | `+40.77%` | `50.88%` | `50.88%` | `69.47%` | `100.00%` | `0.9325` | `0.8531` | `8.1%` |
+
+*(Previous full `OV4_MQ64_C48_39_187` 19-metric breakdown including L1D/L2 hit rates and `r_cancel = +0.0452` is preserved in [`results/ov4_scorecard_v2.csv`](results/ov4_scorecard_v2.csv).)*
 
 ## Applying Patches & Running the Harness
 

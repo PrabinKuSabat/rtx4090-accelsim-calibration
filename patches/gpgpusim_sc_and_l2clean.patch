@@ -1,0 +1,179 @@
+diff --git a/src/gpgpu-sim/gpu-cache.cc b/src/gpgpu-sim/gpu-cache.cc
+index 22b7b0d..8c189e9 100644
+--- a/src/gpgpu-sim/gpu-cache.cc
++++ b/src/gpgpu-sim/gpu-cache.cc
+@@ -1235,15 +1235,30 @@ void baseline_cache::cycle() {
+     // queue. Search only the current group of plain stores at the same PC.
+     // Never cross a load, overlapping store, or different instruction.
+     bool wait = false;
+-    if (m_store_combine_cycles && mf->can_combine_store()) {
++    const bool sc_same_warp = (m_store_combine_mode >= 1);
++    const bool sc_overlap = (m_store_combine_mode >= 2);
++    const bool sc_cross_pc = (m_store_combine_mode >= 3);
++    const bool sc_skip_indep = (m_store_combine_mode >= 4);
++    const bool sc_nonblock = (m_store_combine_mode >= 5);
++    if (m_store_combine_cycles && mf->can_combine_store(sc_overlap)) {
+       const auto now = m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle;
+       // The miss queue receives a 32-bit timestamp, which can wrap.
+       wait = static_cast<unsigned>(now - mf->status_time()) <
+              m_store_combine_cycles;
+       for (size_t i = 1; i < m_miss_queue.size();) {
+         mem_fetch *next = m_miss_queue[i];
+-        if (!next->can_combine_store() || next->get_pc() != mf->get_pc() ||
+-            next->get_streamID() != mf->get_streamID()) {
++        if (next->get_streamID() != mf->get_streamID() ||
++            (sc_skip_indep && next->isatomic())) {
++          wait = false;
++          break;
++        }
++        if (!next->can_combine_store(sc_overlap) ||
++            (!sc_cross_pc && next->get_pc() != mf->get_pc())) {
++          if (sc_skip_indep && next->get_addr() != mf->get_addr()) {
++            if (sc_nonblock) wait = false;
++            ++i;
++            continue;
++          }
+           wait = false;
+           break;
+         }
+@@ -1251,13 +1266,13 @@ void baseline_cache::cycle() {
+           ++i;
+           continue;
+         }
+-        if (!mf->combine_store(next)) {
++        if (!mf->combine_store(next, sc_same_warp, sc_overlap)) {
+           wait = false;
+           break;
+         }
+         m_miss_queue.erase(m_miss_queue.begin() + i);
+         m_gpu->record_combined_store();
+-        if (!mf->can_combine_store()) {
++        if (!mf->can_combine_store(sc_overlap)) {
+           wait = false;
+           break;
+         }
+@@ -2270,6 +2285,7 @@ data_cache::data_cache(const char *name, cache_config &config, int core_id,
+   if (wrbk_type == L1_WRBK_ACC && config.get_write_policy() == WRITE_THROUGH &&
+       config.get_atom_sz() == SECTOR_SIZE)
+     m_store_combine_cycles = gpu->get_config().l1_store_combine_cycles();
++    m_store_combine_mode = gpu->get_config().l1_store_combine_mode();
+   if (wrbk_type == L2_WRBK_ACC && config.is_sector_cache() &&
+       config.get_write_policy() == WRITE_BACK &&
+       config.get_write_allocate_policy() == LAZY_FETCH_ON_READ &&
+@@ -2282,6 +2298,8 @@ data_cache::data_cache(const char *name, cache_config &config, int core_id,
+       abort();
+     }
+     m_clean_threshold = config.get_num_lines() * threshold / 100;
++    m_clean_min_age = gpu->get_config().l2_clean_min_age();
++    m_clean_dram_q_limit = gpu->get_config().l2_clean_dram_q_limit();
+   }
+ 
+   m_gpu->perf_counters.add_absolute_counter(
+diff --git a/src/gpgpu-sim/gpu-cache.h b/src/gpgpu-sim/gpu-cache.h
+index 768a356..c06a0f7 100644
+--- a/src/gpgpu-sim/gpu-cache.h
++++ b/src/gpgpu-sim/gpu-cache.h
+@@ -1429,6 +1429,7 @@ class baseline_cache : public cache_t {
+   mshr_table m_mshrs;
+   std::deque<mem_fetch *> m_miss_queue;
+   unsigned m_store_combine_cycles = 0;
++  unsigned m_store_combine_mode = 0;
+   enum mem_fetch_status m_miss_queue_status;
+   mem_fetch_interface *m_memport;
+   cache_gpu_level m_level;
+@@ -1636,6 +1637,8 @@ class data_cache : public baseline_cache {
+ 
+   unsigned m_clean_cycles = 0;
+   unsigned m_clean_threshold = 0;
++  unsigned m_clean_min_age = 0;
++  unsigned m_clean_dram_q_limit = 0;
+ 
+   // Indexed by physical cache slot, populated only when tag reporting is on.
+   // Dynamic warp-instruction UIDs start at one.
+diff --git a/src/gpgpu-sim/gpu-sim.cc b/src/gpgpu-sim/gpu-sim.cc
+index 4f17cb3..c899fed 100644
+--- a/src/gpgpu-sim/gpu-sim.cc
++++ b/src/gpgpu-sim/gpu-sim.cc
+@@ -756,10 +756,23 @@ void gpgpu_sim_config::reg_options(option_parser_t opp) {
+                          &m_l2_clean_threshold,
+                          "Start L2 cleaning above this dirty line percentage",
+                          "33");
++  option_parser_register(opp, "-gpgpu_l2_clean_min_age", OPT_UINT32,
++                         &m_l2_clean_min_age,
++                         "Skip L2 cleaning dirty lines accessed more recently than N cycles (0 disables)",
++                         "0");
++  option_parser_register(opp, "-gpgpu_l2_clean_dram_q_limit", OPT_UINT32,
++                         &m_l2_clean_dram_q_limit,
++                         "Skip L2 cleaning when L2 miss queue size >= N (0 disables)",
++                         "0");
+   option_parser_register(opp, "-gpgpu_l1_store_combine_cycles", OPT_UINT32,
+                          &m_l1_store_combine_cycles,
+                          "Hold partial L1D write-through sectors for combining "
+                          "(cycles, 0 disables)", "0");
++  option_parser_register(
++      opp, "-gpgpu_l1_store_combine_mode", OPT_UINT32,
++      &m_l1_store_combine_mode,
++      "L1D store combine mode (0=strict, 1=same_warp, 2=+overlap, 3=+cross_pc)",
++      "0");
+   option_parser_register(opp, "-gpgpu_report_l1_store_tags", OPT_BOOL,
+                          &m_report_l1_store_tags,
+                          "Report global store sector counts by L1 line tag lookup",
+diff --git a/src/gpgpu-sim/gpu-sim.h b/src/gpgpu-sim/gpu-sim.h
+index 2ad36ef..d4d706c 100644
+--- a/src/gpgpu-sim/gpu-sim.h
++++ b/src/gpgpu-sim/gpu-sim.h
+@@ -495,7 +495,10 @@ class gpgpu_sim_config : public power_config,
+ 
+   unsigned l2_clean_cycles() const { return m_l2_clean_cycles; }
+   unsigned l2_clean_threshold() const { return m_l2_clean_threshold; }
++  unsigned l2_clean_min_age() const { return m_l2_clean_min_age; }
++  unsigned l2_clean_dram_q_limit() const { return m_l2_clean_dram_q_limit; }
+   unsigned l1_store_combine_cycles() const { return m_l1_store_combine_cycles; }
++  unsigned l1_store_combine_mode() const { return m_l1_store_combine_mode; }
+   bool report_l1_store_tags() const { return m_report_l1_store_tags; }
+   bool flush_l1() const { return gpgpu_flush_l1_cache; }
+ 
+@@ -525,7 +528,10 @@ class gpgpu_sim_config : public power_config,
+   char *gpgpu_runtime_stat;
+   unsigned m_l2_clean_cycles = 0;
+   unsigned m_l2_clean_threshold = 33;
++  unsigned m_l2_clean_min_age = 0;
++  unsigned m_l2_clean_dram_q_limit = 0;
+   unsigned m_l1_store_combine_cycles = 0;
++  unsigned m_l1_store_combine_mode = 0;
+   bool m_report_l1_store_tags = false;
+   bool gpgpu_flush_l1_cache;
+   bool gpgpu_flush_l2_cache;
+diff --git a/src/gpgpu-sim/l2cache.cc b/src/gpgpu-sim/l2cache.cc
+index 2a896d3..a7debb2 100644
+--- a/src/gpgpu-sim/l2cache.cc
++++ b/src/gpgpu-sim/l2cache.cc
+@@ -1120,9 +1120,11 @@ void l2_cache::clean_one_line() {
+     return;
+   }
+   if (m_tag_array->dirty_lines() <= m_clean_threshold ||
+-      !m_bandwidth_management.data_port_free() || miss_queue_full(0))
++      !m_bandwidth_management.data_port_free() || miss_queue_full(0) ||
++      (m_clean_dram_q_limit && m_miss_queue.size() >= m_clean_dram_q_limit))
+     return;
+ 
++  const auto now = m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle;
+   const unsigned sets = m_config.get_nset();
+   const unsigned ways = m_tag_array->size() / sets;
+   const unsigned start = m_clean_set * ways;
+@@ -1131,6 +1133,7 @@ void l2_cache::clean_one_line() {
+   for (unsigned w = 0; w < ways; ++w) {
+     auto *line = m_tag_array->get_block(start + w);
+     if (!line->is_modified_line() || line->is_reserved_line()) continue;
++    if (m_clean_min_age && static_cast<unsigned long long>(now - line->get_last_access_time()) < m_clean_min_age) continue;
+     if (!victim || line->get_last_access_time() < victim->get_last_access_time())
+       victim = line;
+   }
+@@ -1140,7 +1143,6 @@ void l2_cache::clean_one_line() {
+     if (m_mshrs.probe(victim->m_block_addr + i * SECTOR_SIZE)) return;
+ 
+   const unsigned bytes = victim->get_modified_size();
+-  const auto now = m_gpu->gpu_tot_sim_cycle + m_gpu->gpu_sim_cycle;
+   auto *wb = m_memfetch_creator->alloc(
+       victim->m_block_addr, L2_WRBK_ACC, active_mask_t(),
+       victim->get_dirty_byte_mask(), victim->get_dirty_sector_mask(), bytes,

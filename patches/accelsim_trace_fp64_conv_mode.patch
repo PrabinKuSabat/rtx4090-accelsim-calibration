@@ -1,0 +1,67 @@
+diff --git a/gpu-simulator/trace-driven/trace_driven.cc b/gpu-simulator/trace-driven/trace_driven.cc
+index 435c79b..30eaefe 100644
+--- a/gpu-simulator/trace-driven/trace_driven.cc
++++ b/gpu-simulator/trace-driven/trace_driven.cc
+@@ -313,6 +313,28 @@ bool trace_warp_inst_t::parse_from_trace_struct(
+   if (it != OpcodeMap->end()) {
+     m_opcode = it->second.opcode;
+     op = (op_type)(it->second.opcode_category);
++    // Test whether scalar FP32/FP64 conversions share DP issue capacity.
++    // Preserve the original opcode, operands and power classification.
++    if (kernel_trace_info->binary_verion == ADA_RTX_BINARY_VERSION) {
++      const unsigned fp64_mode = tconfig->sm89_fp64_conv_mode();
++      const bool do_f2f = (fp64_mode >= 1) || tconfig->sm89_fp64_convert();
++      if (do_f2f && m_opcode == OP_F2F &&
++          trace.check_opcode_contain(opcode_tokens, "F64") &&
++          trace.check_opcode_contain(opcode_tokens, "F32")) {
++        op = DP_OP;
++      } else if (fp64_mode >= 2 &&
++                 (m_opcode == OP_F2I || m_opcode == OP_I2F) &&
++                 trace.check_opcode_contain(opcode_tokens, "F64")) {
++        op = DP_OP;
++      } else if (fp64_mode >= 3 && m_opcode == OP_FRND &&
++                 trace.check_opcode_contain(opcode_tokens, "F64")) {
++        op = DP_OP;
++      } else if (fp64_mode >= 4 && m_opcode == OP_MUFU &&
++                 (trace.check_opcode_contain(opcode_tokens, "RCP64H") ||
++                  trace.check_opcode_contain(opcode_tokens, "RSQ64H"))) {
++        op = DP_OP;
++      }
++    }
+     const std::unordered_map<unsigned, unsigned> *OpcPowerMap = &OpcodePowerMap;
+     std::unordered_map<unsigned, unsigned>::const_iterator it2 =
+         OpcPowerMap->find(m_opcode);
+@@ -904,6 +926,14 @@ void trace_config::reg_options(option_parser_t opp) {
+                          "Opcode latencies and initiation for sp in trace "
+                          "driven mode <latency,initiation>",
+                          "4,1");
++  option_parser_register(opp, "-trace_sm89_fp64_convert", OPT_BOOL,
++                         &m_sm89_fp64_convert,
++                         "Route SM89 FP32/FP64 F2F conversions to the DP unit",
++                         "0");
++  option_parser_register(opp, "-trace_sm89_fp64_conv_mode", OPT_UINT32,
++                         &m_sm89_fp64_conv_mode,
++                         "SM89 FP64 DP-unit routing: 0=legacy, 1=F2F, 2=+F2I/I2F, 3=+FRND, 4=+MUFU64H",
++                         "0");
+   option_parser_register(opp, "-trace_opcode_latency_initiation_dp", OPT_CSTR,
+                          &trace_opcode_latency_initiation_dp,
+                          "Opcode latencies and initiation for dp in trace "
+diff --git a/gpu-simulator/trace-driven/trace_driven.h b/gpu-simulator/trace-driven/trace_driven.h
+index 451a1f0..2ea9731 100644
+--- a/gpu-simulator/trace-driven/trace_driven.h
++++ b/gpu-simulator/trace-driven/trace_driven.h
+@@ -131,10 +131,14 @@ class trace_config {
+                    unsigned &initiation_interval) const;
+   void parse_config();
+   void reg_options(option_parser_t opp);
++  bool sm89_fp64_convert() const { return m_sm89_fp64_convert; }
++  unsigned sm89_fp64_conv_mode() const { return m_sm89_fp64_conv_mode; }
+   bool memcpy_full_sectors_only() const { return m_memcpy_full_sectors_only; }
+   char *get_traces_filename() { return g_traces_filename; }
+ 
+  private:
++  bool m_sm89_fp64_convert = false;
++  unsigned m_sm89_fp64_conv_mode = 0;
+   unsigned int_latency, fp_latency, dp_latency, sfu_latency, tensor_latency;
+   unsigned int_init, fp_init, dp_init, sfu_init, tensor_init;
+   unsigned specialized_unit_latency[SPECIALIZED_UNIT_NUM];
