@@ -38,13 +38,13 @@ flowchart LR
 
 | Metric | Baseline (`BASE4K`) | Calibrated (`MF_C1T38_M3` / `probe-mq`) | Notes |
 |---|---:|---:|---|
-| **27-App Cycle MAPE** | `16.67%` | **`8.72%`** | `FV_MQ64_C48_R205` (incl. warm `PitchLPS` & unseen `poly2D`) |
-| **Real-App Kernel MAPE (`468` krn)** | `17.26%` | **`7.98%`–`8.45%`** | `7.98%` (`l1=39, l2r=187`) / `8.45%` (`44/205`) |
-| **All-10-Stage Kernel MAPE (`540` krn)** | `17.26%` | **`8.95%`–`9.36%`** | `R = 0.9982–0.9983` |
-| **`l2_wr_acc` MAPE (`537` krn)** | `16.18%` *(M3)* | **`3.05%`** | **`5.3×` collapse!** (`agg -0.50%`, `R = 0.9998`, `132/132` `comb==acks`) |
-| **Unseen `polybench-2DConvolution`** | `30.11%` | **`8.09%`–`9.17%`** | `3.3×–3.7×` reduction |
-| **`l2_rd_miss` (incl. `PitchLPS`)** | `14.3×` *(cold)* | **`-0.01%` agg / `5.88%` MAPE** | `R = 1.0000` (`PitchLPS`: `+1.94%` on `39/187`) |
-| **`dram_wr` (`n_wr_bk`, `56` krn)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `68.04%`, `R = 0.9809`** | `l2_clean_cycles=1`, `threshold=38` |
+| **29-App Cycle MAPE** *(incl. `NN/28`, `irreg`, `poly2D`, `PitchLPS`)* | `16.67%` | **`9.91%`** *(27 apps w/ `44/205`: **`8.72%`**)* | **`OV4_MQ64_C48_39_187`** (15/15 stages, `316/316` exact `comb==acks`) |
+| **Real-App Kernel MAPE (`496` krn)** | `17.26%` | **`8.01%`** *(Med **`6.27%`**, Bias **`+1.73%`**)* | Clean sweep across `CiAda` `5.38%`, `CiL2` `9.73%`, `rod20` `7.15%`, `rod31_is` `8.42%` |
+| **Unseen `polybench-2DConvolution`** | `30.11%` | **`7.83%`** | **`3.85×` reduction** (zero tuning on holdout) |
+| **Unseen `irregular` (`24` krn)** | `21.08%` | **`10.56%`** | **Halved** (zero tuning on holdout) |
+| **`PitchLPS` (warm `ispass-2009-LPS`)** | `+29.0%` *(cold)* | **`+1.48%`** | `l2_rd_miss = -0.01%` agg (`R = 1.0000`) |
+| **`l2_wr_acc` MAPE (`537` krn)** | `14.33%–16.18%` *(M3)* | **`3.05%–3.31%`** | **`4.3×–5.3×` collapse!** (`R = 0.9998`, `gauss64` `+122% → +18.1%`, `l1_lat` `-0.10%`) |
+| **`dram_wr` (`n_wr_bk`)** | MAPE `143.25%`, `R = 0.8220` | **MAPE `68%–73%`, `R = 0.9822`** | `l2_clean_cycles=1`, `threshold=38` |
 | **Exact Non-Cycle Counters** | exact | **`0.00%` `shmem_bk`, `0.02%` `warp_inst`, `0.01%` `l1_gst_acc`** | `R = 1.0000` |
 
 ## Applying Patches & Running the Harness
